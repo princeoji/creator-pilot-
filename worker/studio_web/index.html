@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101119">
+  <title>Creator Pilot</title>
+  <link href="/static/studio.css" rel="stylesheet">
+  <script type="module" src="/static/studio.js"></script>
+</head>
+<body>
+  <section id="login" class="login" hidden>
+    <div class="brand"><span class="mark" aria-hidden="true">↗</span>Creator Pilot</div>
+    <h1>Sign in</h1>
+    <form id="signin">
+      <label>Workspace password<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary">Sign in</button>
+      <p id="login-error" role="alert"></p>
+    </form>
+  </section>
+  <div id="studio" class="shell" hidden>
+    <aside>
+      <a class="brand" href="#overview"><span class="mark" aria-hidden="true">↗</span>Creator Pilot</a>
+      <nav aria-label="Workspace" id="navigation">
+        <a href="#overview"><span aria-hidden="true">◫</span> Overview</a>
+        <a href="#trends"><span aria-hidden="true">⌁</span> Discover trends</a>
+        <a href="#create"><span aria-hidden="true">✦</span> Video studio</a>
+        <a href="#drive"><span aria-hidden="true">◇</span> Google Drive</a>
+        <a href="#drafts"><span aria-hidden="true">▤</span> Drafts</a>
+        <a href="#calendar"><span aria-hidden="true">▦</span> Calendar</a>
+        <a href="#posted"><span aria-hidden="true">✓</span> Publishing history</a>
+        <a href="#accounts"><span aria-hidden="true">⤿</span> Connected accounts</a>
+        <a href="#settings"><span aria-hidden="true">⚙</span> Settings &amp; autopilot</a>
+      </nav>
+      <button id="signout" class="quiet">Sign out</button>
+    </aside>
+    <main>
+      <header class="toolbar"><span>Workspace</span><button id="refresh" class="quiet">Refresh</button><span id="worker-status" class="status">Checking worker</span></header>
+      <p id="feedback" role="status" class="feedback" hidden></p>
+      <div id="content"></div>
+    </main>
+  </div>
+  <template id="overview-template">
+    <div class="hero">
+      <div><h1>Content overview</h1><p>Manage your short-form content from first idea to scheduled post.</p><a class="primary button" href="#create">Create a video <span aria-hidden="true">↗</span></a></div>
+      <div class="hero-art" aria-hidden="true"><span></span><span></span><span></span><i></i></div>
+    </div>
+    <div id="metrics" class="metrics"></div>
+    <section class="panel"><h2>Workspace setup</h2><div id="checklist" class="stack"></div></section>
+    <section class="panel"><h2>Recent drafts</h2><div id="recent" class="stack"></div></section>
+  </template>
+  <template id="trends-template">
+    <h1>Discover trends</h1>
+    <p class="intro">Explore regional YouTube results or compare recent uploads with each channel’s median view count. Instagram trend metrics are unavailable.</p>
+    <form id="trend-form" class="panel">
+      <div class="fields">
+        <label>Country code<input name="region" value="IN" required maxlength="2"></label>
+        <label>Niche<input name="niche" maxlength="100" placeholder="Fitness, technology, finance"></label>
+      </div>
+      <label>YouTube channel IDs <small>Optional, up to five comma-separated IDs</small><input name="channels" placeholder="UC…"></label>
+      <button class="primary">Find topics</button>
+    </form>
+    <div id="trend-results" class="stack"></div>
+  </template>
+  <template id="create-template">
+    <h1>Video studio</h1>
+    <p class="intro">Create a vertical video from your narration, licensed stock footage, and timed captions.</p>
+    <form id="create-form" class="panel">
+      <h2>Script and metadata</h2>
+      <label>Topic<input name="topic" maxlength="500" placeholder="What is this video about?"></label>
+      <div class="fields">
+        <label>Narration language<select name="language"><option value="en">English</option><option value="hi">Hindi</option></select></label>
+        <label>Title<input name="title" maxlength="100" required></label>
+      </div>
+      <div class="actions">
+        <button type="button" data-action="generate">Generate script and metadata</button>
+        <button type="button" data-action="hooks">Generate 10 hooks</button>
+      </div>
+      <div id="hook-results" class="stack"></div>
+      <label>Narration<textarea name="narration" rows="5" maxlength="1200" required></textarea></label>
+      <label>Post caption<textarea name="caption" rows="3" maxlength="2000"></textarea></label>
+      <label>Hashtags <small>Separate with spaces</small><input name="hashtags" maxlength="320"></label>
+      <h2>Voice and visuals</h2>
+      <div class="fields">
+        <label>Voice<select name="voice" required></select></label>
+        <label>Voice speed<input name="speed" type="number" min=".7" max="1.4" step=".05" value="1" required></label>
+        <label>Caption style<select name="subtitles"><option value="classic">Classic</option><option value="yellow">Yellow</option><option value="boxed">Boxed</option><option value="off">Off</option></select></label>
+        <label>YouTube privacy<select name="privacy"><option>private</option><option>unlisted</option><option>public</option></select></label>
+      </div>
+      <label>Licensed soundtrack<select name="music"></select></label>
+      <button type="button" data-action="voice">Preview voice</button><audio id="voice-preview" controls hidden></audio>
+      <label>Stock footage searches <small>One to four phrases, one per line</small><textarea name="shots" rows="3" required></textarea></label>
+      <button type="button" data-action="stock">Search first phrase</button><div id="stock-results" class="stack"></div>
+      <button class="primary">Queue video render</button>
+    </form>
+  </template>
+  <template id="drive-template">
+    <h1>Google Drive</h1>
+    <p class="intro">Browse your folders and turn existing videos into 9:16 drafts. The worker tracks previously imported files.</p>
+    <section class="panel">
+      <form id="drive-form">
+        <label>Current folder<input name="folder" value="root" maxlength="200" required></label>
+        <div class="actions"><button name="kind" value="folders">Browse folders</button><button class="primary" name="kind" value="videos">List videos</button></div>
+      </form>
+      <div id="drive-results" class="stack"></div>
+    </section>
+    <form id="import-form" class="panel" hidden>
+      <h2>Prepare clip</h2>
+      <input name="file_id" type="hidden">
+      <label>Title<input name="title" maxlength="100" required></label>
+      <label>Post caption<textarea name="caption" maxlength="2000"></textarea></label>
+      <label>Hashtags <small>Separate with spaces</small><input name="hashtags" maxlength="320"></label>
+      <div class="fields">
+        <label>Spoken language<select name="language"><option value="en">English</option><option value="hi">Hindi</option></select></label>
+        <label>Subtitle style<select name="subtitles"><option value="off">Off</option><option value="classic">Classic</option><option value="yellow">Yellow</option><option value="boxed">Boxed</option></select></label>
+      </div>
+      <div class="fields">
+        <label>Trim start in seconds<input name="trim_start" type="number" min="0" max="86400" step=".1" value="0" required></label>
+        <label>Maximum length in seconds<input name="trim_length" type="number" min="1" max="60" step=".1" value="60" required></label>
+      </div>
+      <label>Licensed soundtrack<select name="music"></select></label>
+      <div class="actions"><button type="button" data-action="metadata">Generate metadata from title</button><button class="primary">Import clip</button></div>
+    </form>
+  </template>
+  <template id="drafts-template">
+    <h1>Drafts</h1><p class="intro">Review rendered videos before scheduling. Rejection resets the approval streak and disables autopilot.</p>
+    <div id="draft-list" class="stack"></div>
+  </template>
+  <template id="calendar-template">
+    <h1>Content calendar</h1><p class="intro" id="calendar-zone"></p>
+    <div id="calendar-list" class="stack"></div>
+  </template>
+  <template id="posted-template">
+    <h1>Publishing history</h1><p class="intro">Track confirmed platform IDs and deliveries that need review.</p>
+    <div id="published-list" class="stack"></div>
+  </template>
+  <template id="accounts-template">
+    <h1>Connected accounts</h1><p class="intro">Choose the accounts Creator Pilot can read from and publish to.</p>
+    <div id="accounts-list" class="stack"></div>
+    <section class="panel" id="analytics" hidden><h2>Recent posts</h2><div id="analytics-results" class="stack"></div></section>
+  </template>
+  <template id="settings-template">
+    <h1>Settings &amp; autopilot</h1>
+    <form id="settings-form" class="panel">
+      <h2>Content and schedule</h2>
+      <div class="fields">
+        <label>Content niche<input name="niche" maxlength="100"></label>
+        <label>Schedule timezone<input name="timezone" required></label>
+        <label>Daily posting times <small>24-hour clock, comma-separated</small><input name="times" placeholder="13:00, 19:30"></label>
+        <label>Daily posting limit<input name="daily_limit" type="number" min="1" max="6" required></label>
+      </div>
+      <button type="button" data-action="suggest-times">Use suggested starting times</button>
+      <fieldset><legend>Automatic posting destinations</legend><div id="platform-options" class="actions"></div></fieldset>
+      <h2>Draft generation</h2>
+      <label>Drive folder ID<input name="drive_folder" maxlength="200"></label>
+      <label class="check"><input name="drive_auto" type="checkbox"> Import drafts from this folder periodically</label>
+      <label>Voice for automatic stock drafts<select name="auto_voice"></select></label>
+      <label class="check"><input name="stock_auto" type="checkbox"> Generate stock drafts from matching YouTube topics</label>
+      <h2>Publishing controls</h2>
+      <p id="streak"></p>
+      <label class="check"><input name="autopilot" type="checkbox"> Enable autopilot for eligible drafts</label>
+      <label class="check"><input name="paused" type="checkbox"> Pause all publishing and automatic ingestion</label>
+      <div class="actions"><button class="primary">Save settings</button><button type="button" data-action="pause">Pause now</button></div>
+    </form>
+    <section class="panel"><h2>Worker and automation</h2><p id="automation-status"></p></section>
+  </template>
+</body>
+</html>

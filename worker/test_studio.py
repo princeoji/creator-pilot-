@@ -1,0 +1,267 @@
+"""Exercise the studio through login, review, scheduling and delivery recording."""
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from cryptography.fernet import Fernet
+from werkzeug.security import generate_password_hash
+
+from studio import create_app, day_range, media_signer
+import studio_store as store
+import studio_worker as worker
+
+ORIGIN = "http://localhost:3000"
+PASSWORD = "a generated development test password"
+
+
+class StudioTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.env = patch.dict(os.environ, {
+            "STUDIO_DATA": self.temp.name,
+            "STUDIO_ORIGIN": ORIGIN,
+            "STUDIO_SESSION_KEY": "test-only-session-key-with-more-than-32-characters",
+            "STUDIO_PASSWORD_HASH": generate_password_hash(PASSWORD),
+            "STUDIO_TOKEN_KEY": Fernet.generate_key().decode(),
+            "ENABLE_PUBLISHING": "true",
+        })
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        app = create_app()
+        app.config["TESTING"] = True
+        self.client = app.test_client()
+        self.db = store.open_store(self.directory / "studio.sqlite3")
+        self.addCleanup(self.db.close)
+
+    def post(self, path, data):
+        return self.client.post(path, json=data, headers={"Origin": ORIGIN})
+
+    def login(self):
+        result = self.post("/api/login", {"password": PASSWORD})
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("HttpOnly", result.headers["Set-Cookie"])
+
+    def seed(self, digest="source-content"):
+        draft = store.create_draft(self.db, {"title": "Creator Pilot", "caption": "Hello",
+                                            "hashtags": ["#shorts"], "privacy": "private"})
+        with self.db:
+            self.db.execute("UPDATE studio_drafts SET media_state='ready',media_hash=? WHERE id=?",
+                            (digest, draft))
+        return draft
+
+    def connect(self, platforms=("youtube", "instagram")):
+        with self.db:
+            self.db.executemany("INSERT INTO connections VALUES(?,?,?,?)",
+                                [(p, "account-" + p, p.title(), b"test fixture") for p in platforms])
+
+    def prepare(self, draft, platforms):
+        self.assertEqual(self.post(f"/api/drafts/{draft}/review", {"approve": True}).status_code, 200)
+        return self.post(f"/api/drafts/{draft}/schedule", {"platforms": platforms, "due": int(time.time())})
+
+    def test_authentication_csrf_and_logout(self):
+        self.assertEqual(self.client.get("/api/studio").status_code, 401)
+        self.assertEqual(self.client.post("/api/login", json={"password": PASSWORD}).status_code, 403)
+        self.assertEqual(self.post("/api/login", {"password": "wrong"}).status_code, 401)
+        self.login()
+        self.assertEqual(self.client.get("/api/studio").status_code, 200)
+        self.assertEqual(self.client.get("/api/drafts/1/video").status_code, 404)
+        self.assertEqual(self.post("/api/logout", {}).status_code, 200)
+        self.assertEqual(self.client.get("/api/studio").status_code, 401)
+
+    def test_pause_cancel_and_duplicate_reservation(self):
+        self.login()
+        self.connect(("youtube",))
+        first, duplicate = self.seed(), self.seed()
+        self.assertEqual(self.prepare(first, ["youtube"]).status_code, 200)
+        self.assertEqual(self.prepare(duplicate, ["youtube"]).status_code, 400)
+        self.assertEqual(self.post(f"/api/drafts/{first}/cancel", {}).status_code, 200)
+        self.assertEqual(self.post("/api/pause", {}).status_code, 200)
+        self.assertFalse(worker.step_publish(self.db, self.directory, int(time.time())))
+        self.assertTrue(store.settings(self.db)["paused"])
+
+    def test_partial_success_is_kept_and_ambiguous_delivery_never_repeats(self):
+        self.login()
+        self.connect()
+        draft = self.seed()
+        self.assertEqual(self.prepare(draft, ["youtube", "instagram"]).status_code, 200)
+        now = int(time.time())
+        with patch.object(worker.accounts, "access_token", return_value="mock"), patch.object(
+            worker, "youtube_upload", return_value={"id": "yt_example"}
+        ) as youtube, patch.object(worker, "instagram_upload", side_effect=TimeoutError) as instagram:
+            self.assertTrue(worker.step_publish(self.db, self.directory, now))
+            self.assertFalse(worker.step_publish(self.db, self.directory, now))
+            youtube.assert_called_once()
+            instagram.assert_called_once()
+        result = self.client.get("/api/studio").json["drafts"][0]
+        self.assertEqual(result["status"], "needs_review")
+        self.assertEqual({d["platform"]: (d["state"], d["remote_id"]) for d in result["deliveries"]},
+                         {"youtube": ("posted", "yt_example"), "instagram": ("unknown", None)})
+
+    def test_recovery_never_requeues_interrupted_publication(self):
+        self.login()
+        self.connect(("youtube",))
+        draft = self.seed()
+        self.assertEqual(self.prepare(draft, ["youtube"]).status_code, 200)
+        with self.db:
+            self.db.execute("UPDATE jobs SET status='running' WHERE id=?", (draft,))
+            self.db.execute("UPDATE deliveries SET state='submitting' WHERE draft_id=?", (draft,))
+        worker.recover(self.db)
+        self.assertEqual(store.drafts(self.db)[0]["deliveries"][0]["state"], "unknown")
+        self.assertFalse(worker.step_publish(self.db, self.directory, int(time.time())))
+
+    def test_autopilot_requires_explicit_opt_in_and_reject_resets(self):
+        self.login()
+        self.connect(("youtube",))
+        data = {"platforms": ["youtube"], "times": ["19:30"], "autopilot": True}
+        self.assertEqual(self.post("/api/settings", data).status_code, 400)
+        for index in range(10):
+            store.review(self.db, self.seed(str(index)), True)
+        self.assertFalse(store.settings(self.db)["autopilot"])
+        self.assertEqual(self.post("/api/settings", data).status_code, 200)
+        self.assertTrue(store.settings(self.db)["autopilot"])
+        draft = self.seed()
+        self.assertEqual(self.post(f"/api/drafts/{draft}/review", {"approve": False}).status_code, 200)
+        self.assertEqual(store.settings(self.db)["streak"], 0)
+        self.assertFalse(store.settings(self.db)["autopilot"])
+
+    def test_recurring_slot_is_claimed_once_and_honors_daily_limit(self):
+        self.login()
+        self.connect(("youtube",))
+        config = store.settings(self.db)
+        with self.db:
+            self.db.execute("UPDATE settings SET streak=10 WHERE id=1")
+        data = {**config, "platforms": ["youtube"], "times": ["19:30"], "autopilot": True, "daily_limit": 1}
+        self.assertEqual(self.post("/api/settings", data).status_code, 200)
+        config = store.settings(self.db)
+        self.seed("first")
+        self.seed("second")
+        from datetime import datetime
+        slot = int(datetime(2026, 12, 7, 19, 30, tzinfo=ZoneInfo("Asia/Kolkata")).timestamp())
+        worker.activate_slot(self.db, config, slot)
+        worker.activate_slot(self.db, config, slot + 1)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM posting_slots").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM jobs WHERE status='scheduled'").fetchone()[0], 1)
+        start, end = day_range(1773018000, ZoneInfo("America/New_York"))
+        self.assertEqual(end - start, 23 * 3600)
+
+    def test_oauth_rejects_unbound_callback(self):
+        self.login()
+        self.assertEqual(self.client.get("/oauth/drive?state=forged&code=test").status_code, 403)
+
+
+    def test_media_requires_session_or_active_instagram_delivery(self):
+        self.login()
+        self.connect(("instagram",))
+        draft = self.seed()
+        folder = self.directory / "media" / str(draft)
+        folder.mkdir(parents=True)
+        (folder / "video.mp4").write_bytes(b"test media response")
+        self.assertEqual(self.prepare(draft, ["instagram"]).status_code, 200)
+        ticket = media_signer().dumps(draft)
+        public = "/media/fetch/" + ticket
+        self.assertEqual(self.client.get(public).status_code, 404)
+        with self.db:
+            self.db.execute("UPDATE jobs SET status='running' WHERE id=?", (draft,))
+            self.db.execute("UPDATE deliveries SET state='submitting' WHERE draft_id=?", (draft,))
+        with self.client.get(public, headers={"Range": "bytes=0-3"}) as response:
+            self.assertEqual(response.status_code, 206)
+        self.assertEqual(self.client.get(public + "changed").status_code, 404)
+        self.post("/api/logout", {})
+        self.assertEqual(self.client.get(f"/api/drafts/{draft}/video").status_code, 401)
+
+    def test_drive_id_is_included_in_duplicate_protection(self):
+        self.login()
+        self.connect(("drive",))
+        data = {"source": "drive", "file_id": "sample_171", "title": "Phone footage", "subtitles": "off"}
+        self.assertEqual(self.post("/api/drafts", data).status_code, 201)
+        self.assertEqual(self.post("/api/drafts", data).status_code, 400)
+        self.assertEqual(store.drafts(self.db)[0]["source"], "drive")
+
+    def test_ai_falls_back_on_provider_quota(self):
+        self.login()
+        with patch.dict(os.environ, {"ENABLE_AI": "true", "GEMINI_API_KEY": "fixture",
+                                    "GROQ_API_KEY": "fixture", "GEMINI_MODEL": "gemini-2.5-flash-lite",
+                                    "GROQ_MODEL": "llama-3.1-8b-instant"}):
+            import requests
+            primary = requests.Response()
+            primary.status_code = 429
+            secondary = requests.Response()
+            secondary.status_code = 200
+            script = {"title": "Title", "narration": "Narration", "caption": "Caption",
+                      "hashtags": ["#topic"], "shots": ["sky"]}
+            secondary._content = json.dumps({"choices": [{"message": {"content": json.dumps(script)}}]}).encode()
+            with patch("providers.requests.post", side_effect=[primary, secondary]) as call:
+                result = self.post("/api/script", {"topic": "Studio test", "language": "en"})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json["provider"], "Groq")
+        self.assertEqual(call.call_count, 2)
+
+    def test_persistent_schema_can_reopen_existing_queue(self):
+        old = self.directory / "legacy.sqlite3"
+        import queue_store
+        legacy = queue_store.Queue(old)
+        draft = legacy.add("Existing prototype job")
+        legacy.review(draft, True)
+        legacy.db.close()
+        store.migrate(old)
+        with sqlite3.connect(old) as check:
+            self.assertEqual(check.execute("SELECT status FROM jobs").fetchone()[0], "approved")
+
+
+@unittest.skipUnless(os.environ.get("STUDIO_MEDIA_TEST") == "true", "requires installed voice and Whisper models")
+class MediaTest(unittest.TestCase):
+    def test_vertical_voice_caption_and_multiscene_render(self):
+        from studio_media import probe, render_job, voice_catalog
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            fixture = directory / "fixture.mp4"
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                            "-i", "testsrc2=size=360x640:rate=24", "-t", "1", "-c:v",
+                            "libx264", "-threads", "2", str(fixture)], check=True)
+            def stock(query, destination, _seen):
+                destination.write_bytes(fixture.read_bytes())
+                return {"source": "local test pattern", "creator": "FFmpeg", "query": query}
+            voice = next(model["id"] for model in voice_catalog().values() if model["language"] == "en")
+            spec = {"narration": "Creator Pilot is ready. This test checks synchronized video captions.",
+                    "voice": voice, "speed": 1, "language": "en", "subtitles": "classic",
+                    "shots": ["first scene", "second scene"]}
+            with patch("studio_media.stock_download", side_effect=stock):
+                identity, attribution = render_job(None, {"id": 1, "source": "stock"}, spec, directory)
+            result = directory / "media" / "1"
+            self.assertEqual(len(identity), 64)
+            self.assertEqual(len(attribution), 2)
+            streams = probe(result / "video.mp4")["streams"]
+            self.assertEqual((streams[0]["width"], streams[0]["height"], streams[0]["codec_name"]),
+                             (1080, 1920, "h264"))
+            self.assertEqual(streams[1]["codec_name"], "aac")
+            srt = (result / "captions.srt").read_text()
+            self.assertIn(" --> ", srt)
+            self.assertIn("captions", srt.lower())
+
+    def test_silent_drive_clip_trims_and_receives_aac(self):
+        from studio_media import digest, probe, render_job
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            fixture = directory / "silent.mp4"
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                            "-i", "testsrc2=size=360x640:rate=24", "-t", "3", "-c:v",
+                            "libx264", "-threads", "2", str(fixture)], check=True)
+            spec = {"subtitles": "off", "language": "en", "trim_start": 1, "trim_length": 1.5}
+            with patch("studio_media.access_token", return_value="fixture-token"), patch(
+                "studio_media.download", return_value=fixture
+            ):
+                identity, _ = render_job(None, {"id": 1, "source": "drive", "source_key": "account:clip"},
+                                         spec, directory)
+            result = probe(directory / "media" / "1" / "video.mp4")
+            self.assertEqual(identity, digest(fixture))
+            self.assertAlmostEqual(float(result["format"]["duration"]), 1.5, delta=0.1)
+            self.assertEqual(result["streams"][1]["codec_name"], "aac")

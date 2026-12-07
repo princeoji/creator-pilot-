@@ -1,0 +1,30 @@
+# Creator Pilot progress
+
+Audit started 2026-12-07. The starting GitHub main revision was `fd5b3e8cb106591c49dcc6a1a0c4e017a533d0bb`. Vercel reported production deployment `dpl_7zhRmBZvF7yNHVYHeLumWJbjfqqc` ready on that revision. The production alias returned HTTP 200 and displayed the original dashboard. Vercel reports SSO protection with custom-domain exceptions.
+
+## Milestone tracker · 5 of 12
+
+- [x] Existing GitHub repository and current history verified.
+- [x] Initial dashboard available.
+- [x] Baseline suite rerun against starting HEAD. Five tests passed.
+- [x] Initial and current-at-audit Vercel prototype deployment verified.
+- [ ] Live AI API verification. Structured Gemini, Groq fallback and hook generation implemented. Provider keys required for live tests.
+- [ ] Live Trend Finder verification. Regional YouTube discovery and niche/channel comparisons implemented. YouTube API key required for live verification.
+- [x] Local video render, voiceover, and synchronized subtitle pipeline. Piper, faster-whisper and FFmpeg produced 1080 × 1920 H.264/AAC with timed captions in a two-scene fixture. Pexels acquisition still needs a live key.
+- [ ] Live Drive integration. OAuth, encrypted storage, folder browsing, import and duplicate tracking implemented. Google consent and a test folder required.
+- [ ] Live Instagram Reels integration. Publishing has a signed media route and container processing. Meta app configuration, eligible account consent, and HTTPS worker host required.
+- [ ] Live YouTube Shorts integration. OAuth and resumable upload integrated. Google OAuth configuration and authorized private upload required.
+- [ ] Production cloud scheduling and autopilot. Recurrence, daily limits, approval threshold, explicit opt-in, pause, delivery deduplication and recovery implemented and tested locally. Always-on host required.
+- [ ] Final end-to-end acceptance. Includes live APIs and authorized publishing on the production revision.
+
+## Studio verification
+
+- The model-backed suite passed 18 tests, including two local media renders, authentication, OAuth callback forgery checks, timezone/DST handling, mock publishing, partial-success persistence, and restart recovery.
+- Headless Chromium checks passed at 1366 and 390 pixels for sign-in, navigation, a real voice preview, persistent settings, and sign-out.
+- The web and worker returned healthy from the same temporary Cloud workspace. This verifies process integration on a test host.
+
+## Additional boundaries and remaining work
+
+The integrated studio is private and single-operator. Public registration and Meta-hosted data deletion confirmations remain outstanding. Media artifacts are on a private persistent volume. A separate object store and a permanent production worker have not been provisioned. Broader Instagram niche trend metrics require an official source with the necessary access.
+
+No billing changes, real media posts or platform consent actions have been performed.

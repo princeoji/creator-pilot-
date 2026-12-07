@@ -1,0 +1,18 @@
+# Using Creator Pilot
+
+## Create and review
+
+1. Sign in with the workspace password and set a niche under **Settings & autopilot**.
+2. In **Discover trends**, select a country and optionally add YouTube channel IDs. Regional results come from YouTube's popular-video chart. Channel comparisons show views relative to the median of other sampled uploads. Channel ages and windows differ, so use the score as a topic signal.
+3. Choose **Use topic** or enter one in **Video studio**. Generate a script and metadata, try ten opening hooks, or write the narration yourself. Edit the script, caption, hashtags, and stock search phrases before queuing.
+4. Select the narration language, voice, speed, captions, and optionally a configured licensed soundtrack. Play a voice sample and queue the render.
+5. In **Drafts**, refresh until the video is ready. Preview or download it and inspect stock credits. Approve it to schedule, or reject it. Rejection resets the ten-approval streak and disables autopilot.
+6. For Google Drive, open **Connected accounts** and authorize Drive. Browse a folder under **Google Drive**, select a clip, set a trim and captions, and import it. Metadata generation uses the clip title and niche. Previously imported Drive IDs are shown as used.
+
+## Publish
+
+Connect the intended YouTube channel and Instagram professional account. After the operator enables publishing, open an approved draft and select destinations. Choose **Publish now** to queue immediate delivery or choose a date and time in the workspace timezone. Check **Content calendar** or **Publishing history** for status. An Instagram permalink can take time to appear after a successful publish.
+
+In **Settings & autopilot**, set posting times, a daily limit, and destinations. After ten consecutive manual approvals, opt in to autopilot. At a posting time it schedules the next ready video. **Pause now** prevents new automatic work and publishing calls. A network request already accepted by a platform can still complete. Turn off autopilot or reject a draft to return to manual approval. The suggested starting times are generic.
+
+Drive folder ingestion and automatic stock drafting are independent settings. In manual mode their outputs go into Drafts. With autopilot active, ready drafts can be scheduled at the opted-in times. Review media, credits, and captions before enabling unattended posting.

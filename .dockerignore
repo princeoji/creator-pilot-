@@ -1,0 +1,6 @@
+**
+!worker/
+!worker/*.py
+!worker/requirements.txt
+!worker/studio_web/
+!worker/studio_web/*

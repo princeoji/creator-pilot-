@@ -1,2 +1,15 @@
 # Integration status
-Local modules now cover speech transcription, YouTube popular-video discovery, Drive listing, YouTube upload, Instagram container creation/status/publish, and durable SQLite review/scheduling state. These are separate building blocks, not an integrated application. OAuth login/refresh, Drive download, Instagram trend discovery, scheduler runner, secure media hosting, dashboard wiring, retries and deployment are pending. Live APIs have not been tested. Publishing defaults to disabled, YouTube uploads default to private, and a failed or uncertain job must be manually reviewed before retry. SQLite requires persistent disk and is not suitable for ephemeral serverless storage. No paid API calls or live posts have been made.
+
+Refer to [PROGRESS.md](../PROGRESS.md) for milestones and evidence. The public reference describes niche ideas, original reels in a chosen style, 9:16 word-timed captions, a ten-hook tool, a queue, approve/reject, post-now and scheduled posting, two destinations, recent posts, token disconnect, a ten-approval opt-in, and a pause switch. Creator Pilot uses separate branding, its own interface, and an always-on worker instead of depending on a creator's laptop. [Public Katran site](https://katran.solodac.com/?src=ig-dm) · [Katran hooks](https://katran.solodac.com/hooks)
+
+| Capability | Studio behavior and limits |
+| --- | --- |
+| Niche discovery and outlier views | Uses public YouTube Data API results and optional per-channel comparisons. Broad public Instagram niche-trend discovery and verified competitor Reel view multiples remain unavailable with the selected account API. |
+| Original scripts and hooks | Structured Gemini and Groq requests, provider labels and bounded fallbacks. Live API keys required to verify. |
+| Visual creation | Assembles licensed stock clips or imports and trims Drive clips. There is no generative video model. |
+| Voice and captions | Adjustable local voices and word-timed SRT, with selectable burned-in styling. Some voices require installation or have license restrictions. |
+| Review and scheduling | Secure workspace dashboard, preview and approval, publish-now, timezone-aware dates and recurring opt-in rules. |
+| Posted history | Per-platform outcomes, returned IDs, optional links and recent connected-account statistics. Live API verification is pending. |
+| Account onboarding | A private operator workspace and OAuth connection screens. Public signup, waitlist mail and provider-managed deletion confirmation are out of scope for the current single-operator deployment and remain unimplemented. |
+| Style matching | Voice, language, caption styles, soundtrack, topic, shots and metadata are configurable. Automatic extraction of a creator's style from existing posts is unimplemented. |
+| Reliability | Single-host durable disk and database, network-failure review, per-platform duplicate guards, and encryption. Horizontal scaling and a separate object store are outstanding. |
