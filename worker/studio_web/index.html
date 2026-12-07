@@ -17,6 +17,7 @@
       <button class="primary">Sign in</button>
       <p id="login-error" role="alert"></p>
     </form>
+    <p id="signup-link" hidden><a href="/signup">Request access</a></p>
     <p><a href="/privacy">Privacy and data deletion</a></p>
   </section>
   <div id="studio" class="shell" hidden>
@@ -142,6 +143,11 @@
   <template id="accounts-template">
     <h1>Connected accounts</h1><p class="intro">Choose the accounts Creator Pilot can read from and publish to.</p>
     <div id="accounts-list" class="stack"></div>
+    <section class="panel">
+      <h2>Integration checks</h2>
+      <p>Use these checks to confirm provider setup and read access before enabling publishing.</p>
+      <div id="integration-checks" class="stack" role="status"></div>
+    </section>
     <section class="panel" id="analytics" hidden><h2>Recent posts</h2><div id="analytics-results" class="stack"></div></section>
   </template>
   <template id="settings-template">
@@ -168,6 +174,11 @@
       <label class="check"><input name="paused" type="checkbox"> Pause all publishing and automatic ingestion</label>
       <div class="actions"><button class="primary">Save settings</button><button type="button" data-action="pause">Pause now</button></div>
     </form>
+    <section class="panel">
+      <h2>Access requests</h2>
+      <button id="load-access-requests" type="button">Review requests</button>
+      <div id="access-requests" class="stack" role="status"></div>
+    </section>
     <section class="panel"><h2>Daily provider limits</h2>
       <p class="muted">Workspace request caps reset at midnight UTC. Provider quotas may differ.</p><div id="quota-usage" class="stack"></div>
     </section>

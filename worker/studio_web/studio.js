@@ -494,11 +494,46 @@ function history() {
         row.append(form);
       }
     }
+    if (draft.status === "needs_review" && draft.media_state === "ready" && state.publishing &&
+        !state.settings.paused && draft.deliveries.some(delivery => ["blocked", "reserved"].includes(delivery.state))) {
+      row.append(control("Retry unsubmitted deliveries", async () => {
+        const result = await api("/api/drafts/" + draft.id + "/retry-delivery", {});
+        await refresh();
+        notify("Scheduled " + result.platforms.map(platform => names[platform]).join(" and ") + " for delivery.");
+      }));
+    }
     return row;
   }, "No deliveries recorded yet.");
 }
 
+async function integrationChecks(target) {
+  const data = await api("/api/integrations");
+  if (!target.isConnected) return;
+  const providers = {ai: "AI generation", stock: "Pexels", trends: "YouTube trends", ...names};
+  rows(target, Object.keys(providers), name => {
+    const row = node("article", null, "row");
+    row.append(node("h3", providers[name]));
+    const ready = name in data.oauth ? data.connected.includes(name) : data.providers[name];
+    if (name in data.oauth) {
+      row.append(node("p", "OAuth callback URL: " + data.callback_base + name, "muted"));
+      if (!data.oauth[name]) row.append(node("p", "Add the OAuth settings to the host.", "muted"));
+    } else if (!ready) {
+      row.append(node("p", "Add a provider key and enable the integration on the host.", "muted"));
+    }
+    const check = data.checks[name];
+    const status = node("p", check ? check.detail + " · " + dateTime(check.checked_at) : "Awaiting a live check");
+    row.append(status);
+    if (ready) row.append(control("Run check", async () => {
+      const result = await api("/api/integrations/" + name + "/check", {});
+      status.textContent = result.detail + " · " + dateTime(result.checked_at);
+    }));
+    return row;
+  }, "");
+}
+
 function connections() {
+  const checks = $("#integration-checks");
+  if (checks) integrationChecks(checks).catch(error => { checks.textContent = error.message; });
   rows($("#accounts-list"), Object.keys(names), platform => {
     const row = node("article", null, "row");
     row.append(node("h2", names[platform]));
@@ -586,6 +621,23 @@ function preferences() {
     entry.append(node("span", item.name), node("span", item.used + " / " + item.limit, "pill"));
     return entry;
   }, "No quota counters are available.");
+  const requestButton = $("#load-access-requests");
+  async function showAccessRequests() {
+    const data = await api("/api/access-requests");
+    const target = $("#access-requests");
+    if (!target) return;
+    rows(target, data.items, entry => {
+      const row = node("article", null, "row");
+      row.append(node("h3", entry.email), node("p", entry.niche), node("p", dateTime(entry.created), "muted"));
+      row.append(control("Remove request", async () => {
+        await api("/api/access-requests/" + entry.id + "/remove", {});
+        await showAccessRequests();
+      }));
+      return row;
+    }, data.open ? "No access requests yet." : "Access requests are disabled on this host.");
+    if (data.open) target.prepend(link("Public access request form", "/signup"));
+  }
+  requestButton.addEventListener("click", () => handle(requestButton, showAccessRequests));
   $("#automation-status").textContent = state.automation || "No automation errors have been recorded.";
   if (state.events.length) {
     const log = node("ul");
@@ -593,6 +645,10 @@ function preferences() {
     $("#automation-status").after(log);
   }
 }
+
+api("/api/public-config").then(config => {
+  $("#signup-link").hidden = !config.access_requests;
+}).catch(() => {});
 
 const pages = {overview, trends: discover, create: compose, drive, drafts() {
   rows($("#draft-list"), state.drafts.filter(draft => !draft.due && draft.media_state !== "deleted"), draftRow, "No drafts yet.");

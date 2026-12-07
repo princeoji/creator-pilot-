@@ -16,3 +16,7 @@ Connect the intended YouTube channel and Instagram professional account. After t
 In **Settings & autopilot**, set posting times, a daily limit, and destinations. After ten consecutive manual approvals, opt in to autopilot. At a posting time it schedules the next ready video. **Pause now** prevents new automatic work and publishing calls. A network request already accepted by a platform can still complete. Turn off autopilot or reject a draft to return to manual approval. The suggested starting times are generic.
 
 Drive folder ingestion and automatic stock drafting are independent settings. In manual mode their outputs go into Drafts. With autopilot active, ready drafts can be scheduled at the opted-in times. Review media, credits, and captions before enabling unattended posting.
+
+Use **Integration checks** under **Connected accounts** to confirm provider setup. The checks use a fixed script prompt, a stock query, a trend query, or a read-only account request. They use provider quota. The result includes the time of the last successful check.
+
+To accept access requests, enable `STUDIO_ENABLE_ACCESS_REQUESTS` and share `/signup`. Review or remove requests under **Settings → Access requests**. Access requests do not create a workspace login or send an email.

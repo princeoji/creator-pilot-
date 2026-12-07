@@ -19,12 +19,12 @@ Audit started 2026-12-07. The starting GitHub main revision was `fd5b3e8cb106591
 
 ## Studio verification
 
-- The model-backed suite passed 23 tests, including two local media renders, authentication, OAuth callback forgery checks, timezone/DST handling, mock publishing, partial-success persistence, and restart recovery, signed Instagram privacy callbacks, and object-storage streaming with a local stub.
-- Headless Chromium checks passed at 1366 and 390 pixels for sign-in, navigation, real voice and video previews, draft metadata editing, approval, persistent settings, and sign-out.
+- The model-backed suite passed 27 tests, including two local media renders, authentication, OAuth callback forgery checks, timezone/DST handling, mock publishing, partial-success persistence, restart recovery, signed Instagram privacy callbacks, private access-request review, and object-storage streaming with a local stub.
+- Headless Chromium checks passed at 1366 and 390 pixels for sign-in, navigation, real voice and video previews, draft metadata editing, approval, persistent settings, and sign-out. Mobile Chromium also verified access requests and the integration setup screen.
 - The web and worker returned healthy from the same temporary Cloud workspace. GitHub Actions built the Docker image, ran Compose on a shared persistent volume, confirmed both services were healthy, and synthesized Hindi speech as the non-root service user. [Container and smoke checks](https://github.com/princeoji/creator-pilot-/actions/runs/47914472783)
 
 ## Additional boundaries and remaining work
 
-The integrated studio is private and single-operator. Public registration remains outstanding. The app has a signed Instagram data-deletion callback and confirmation route, with platform verification pending. Media artifacts are on a private persistent volume. Optional private S3-compatible storage has been added. No external bucket or permanent production worker has been provisioned. Broader Instagram niche trend metrics require an official source with the necessary access.
+The integrated studio is private and single-operator. The public access-request form is available behind an opt-in host setting. Automatic invitations and multi-user signup remain outstanding. The app has a signed Instagram data-deletion callback and confirmation route, with platform verification pending. Media artifacts are on a private persistent volume. Optional private S3-compatible storage has been added. No external bucket or permanent production worker has been provisioned. The Connected Accounts screen includes live provider checks once credentials are configured. Recovery allows manual retry of deliveries that have no record of submission. Broader Instagram niche trend metrics require an official source with the necessary access.
 
 GitHub Actions passed for the initial integrated studio commit `a19d57d`, and Vercel served that revision of the prototype at the production alias. No billing changes, real media posts or platform consent actions have been performed. [GitHub Actions run](https://github.com/princeoji/creator-pilot-/actions/runs/47912622029)

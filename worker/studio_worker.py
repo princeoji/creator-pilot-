@@ -34,6 +34,12 @@ def recover(db):
             AND draft_id IN (SELECT id FROM jobs WHERE status='running')
         """)
         db.execute("""
+            UPDATE jobs SET status='posted',result='All platform IDs recorded'
+            WHERE status='running'
+            AND EXISTS (SELECT 1 FROM deliveries WHERE draft_id=jobs.id)
+            AND NOT EXISTS (SELECT 1 FROM deliveries WHERE draft_id=jobs.id AND state!='posted')
+        """)
+        db.execute("""
             UPDATE jobs SET status='needs_review',result='Worker interrupted. Verify platform history.'
             WHERE status='running' AND id IN (SELECT id FROM studio_drafts)
         """)
@@ -327,6 +333,8 @@ def main():
                 now = int(time.time())
                 with db:
                     worker_event(db, "heartbeat", str(now))
+                    if now % 3600 < 10:
+                        db.execute("DELETE FROM access_requests WHERE created<?", (now - 90 * 86400,))
                 config = store.settings(db)
                 activate_slot(db, config, now)
                 dispatched = step_publish(db, directory, now)

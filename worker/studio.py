@@ -24,7 +24,7 @@ from werkzeug.security import check_password_hash
 
 import accounts
 import artifact_storage
-from providers import ProviderError, generate, pexels, quota_snapshot, trends
+from providers import ProviderError, configured, generate, pexels, quota_snapshot, trends
 import studio_store as store
 from studio_media import music_catalog, synthesize, voice_catalog
 
@@ -140,14 +140,16 @@ def create_app():
     @app.before_request
     def security():
         if request.path.startswith(("/static/", "/media/fetch/", "/privacy/deletion/")) or request.path in {
-            "/", "/health", "/privacy", "/privacy/instagram-deletion"
+            "/", "/health", "/privacy", "/privacy/instagram-deletion", "/api/public-config", "/signup"
         }:
             return
         g.db = store.open_store(db_path)
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             if request.headers.get("Origin") != origin or not request.is_json:
                 abort(403)
-        if request.path == "/api/login":
+        if request.path == "/api/login" or (
+            request.path == "/api/access-requests" and request.method == "POST"
+        ):
             return
         sid = session.get("id")
         if not isinstance(sid, str) or not g.db.execute(
@@ -204,6 +206,55 @@ def create_app():
     def home():
         return app.send_static_file("index.html")
 
+    def access_requests_open():
+        return os.environ.get("STUDIO_ENABLE_ACCESS_REQUESTS") == "true"
+
+    @app.get("/api/public-config")
+    def public_config():
+        return jsonify(access_requests=access_requests_open())
+
+    @app.get("/signup")
+    def signup():
+        if not access_requests_open():
+            abort(404)
+        return app.send_static_file("signup.html")
+
+    @app.post("/api/access-requests")
+    def submit_access_request():
+        if not access_requests_open():
+            abort(404)
+        data = body()
+        email = string(data, "email", 254, required=True).lower()
+        niche = string(data, "niche", 100, required=True)
+        if not re.fullmatch(r"[^\s@<>]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", email):
+            raise ValueError("Provide a valid email address")
+        if not store.increment(g.db, "access-requests", 3600, 20):
+            abort(429, "Try again later")
+        with store.transaction(g.db):
+            now = int(time.time())
+            g.db.execute("DELETE FROM access_requests WHERE created<?", (now - 90 * 86400,))
+            duplicate = g.db.execute("SELECT 1 FROM access_requests WHERE email=?", (email,)).fetchone()
+            if not duplicate:
+                if g.db.execute("SELECT COUNT(*) FROM access_requests").fetchone()[0] >= 200:
+                    abort(503, "Access requests are temporarily full")
+                g.db.execute("INSERT INTO access_requests(email,niche,created) VALUES(?,?,?)", (email, niche, now))
+        return jsonify(received=True), 202
+
+    @app.get("/api/access-requests")
+    def list_access_requests():
+        with g.db:
+            g.db.execute("DELETE FROM access_requests WHERE created<?", (int(time.time()) - 90 * 86400,))
+        return jsonify(items=[dict(row) for row in g.db.execute(
+            "SELECT id,email,niche,created FROM access_requests ORDER BY created DESC,id DESC"
+        )], open=access_requests_open())
+
+    @app.post("/api/access-requests/<int:entry_id>/remove")
+    def remove_access_request(entry_id):
+        body()
+        with g.db:
+            g.db.execute("DELETE FROM access_requests WHERE id=?", (entry_id,))
+        return jsonify(ok=True)
+
     @app.get("/privacy")
     def privacy():
         return app.send_static_file("privacy.html")
@@ -235,6 +286,7 @@ def create_app():
                 removed = db.execute("DELETE FROM connections WHERE platform='instagram' AND account=?", (account,))
                 if removed.rowcount:
                     db.execute("UPDATE settings SET autopilot=0 WHERE id=1")
+                    db.execute("DELETE FROM preferences WHERE key='integration-check:instagram'")
                     store.cancel_automatic(db)
                 db.execute("""
                     UPDATE jobs SET status='needs_review',result='Instagram data was removed at account request.'
@@ -291,6 +343,78 @@ def create_app():
         session.clear()
         return jsonify(ok=True)
 
+    def provider_status():
+        return {
+            "ai": os.environ.get("ENABLE_AI") == "true" and any(
+                os.environ.get(provider + "_API_KEY") and os.environ.get(provider + "_MODEL")
+                for provider in ("GEMINI", "GROQ")
+            ),
+            "stock": configured("ENABLE_ASSETS", "PEXELS_API_KEY"),
+            "trends": configured("ENABLE_TRENDS", "YOUTUBE_API_KEY"),
+        }
+
+    def oauth_status():
+        return {platform: bool(
+            os.environ.get(platform.upper() + "_CLIENT_ID") and
+            os.environ.get(platform.upper() + "_CLIENT_SECRET") and
+            (platform != "instagram" or re.fullmatch(r"v[0-9]+\.0", os.environ.get("META_GRAPH_VERSION", "")))
+        ) for platform in sorted(CONNECTIONS)}
+
+    @app.get("/api/integrations")
+    def integration_status():
+        connected = {row[0] for row in g.db.execute("SELECT platform FROM connections")}
+        checks = {}
+        for row in g.db.execute("SELECT key,value FROM preferences WHERE key LIKE 'integration-check:%'"):
+            name = row["key"].split(":", 1)[1]
+            checks[name] = json.loads(row["value"])
+        return jsonify(providers=provider_status(), oauth=oauth_status(), connected=sorted(connected),
+                       checks=checks, callback_base=f"{origin}/oauth/",
+                       https=origin.startswith("https:"))
+
+    @app.post("/api/integrations/<name>/check")
+    def check_integration(name):
+        body()
+        if name not in CONNECTIONS | {"ai", "stock", "trends"}:
+            abort(404)
+        if not store.increment(g.db, "check:" + name, 3600, 3):
+            abort(429, "This integration can be checked three times per hour")
+        if name == "ai":
+            if not provider_status()["ai"]:
+                abort(503, "Configure and enable an AI provider first")
+            script = generate(g.db, "How to water a basil plant", "gardening", "en")
+            detail = f"{script['provider']} returned a valid script"
+        elif name == "stock":
+            items = pexels("city garden", g.db)
+            detail = f"Pexels returned {len(items)} stock results"
+        elif name == "trends":
+            items = trends("IN", "", [], g.db)
+            detail = f"YouTube returned {len(items)} regional chart results"
+        else:
+            row = g.db.execute("SELECT account FROM connections WHERE platform=?", (name,)).fetchone()
+            if not row:
+                abort(409, "Connect this account first")
+            token = accounts.access_token(g.db, name, row["account"])
+            if name == "drive":
+                accounts.drive_files(token, "root", None)
+                detail = "Drive authorized a read-only video listing"
+            elif name == "youtube":
+                result = accounts.youtube_data("channels", {"part": "id", "mine": "true"}, token)
+                if not any(item["id"] == row["account"] for item in result.get("items", [])):
+                    raise ProviderError("OAuth did not return the saved YouTube channel")
+                detail = "YouTube confirmed the connected channel"
+            else:
+                result = accounts.instagram_get("me", token, "user_id")
+                if str(result.get("user_id")) != row["account"]:
+                    raise ProviderError("OAuth did not return the saved Instagram account")
+                detail = "Instagram confirmed the connected professional account"
+        result = {"detail": detail, "checked_at": int(time.time())}
+        with g.db:
+            g.db.execute("""
+                INSERT INTO preferences VALUES(?,?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value
+            """, ("integration-check:" + name, json.dumps(result)))
+        return jsonify(result)
+
     @app.get("/api/studio")
     def dashboard():
         connections = [dict(row) for row in g.db.execute("SELECT platform,account,label FROM connections")]
@@ -300,8 +424,7 @@ def create_app():
         """)]
         return jsonify(automation=error[0] if error else None, events=events, quota=quota_snapshot(g.db), settings=store.settings(g.db), drafts=store.drafts(g.db), accounts=connections,
                        publishing=os.environ.get("ENABLE_PUBLISHING") == "true",
-                       providers={name: os.environ.get(flag) == "true" for name, flag in (
-                           ("ai", "ENABLE_AI"), ("stock", "ENABLE_ASSETS"), ("trends", "ENABLE_TRENDS"))},
+                       providers=provider_status(),
                        voices=[{name: v[name] for name in ("id", "label", "language", "license")}
                                for v in voice_catalog().values()],
                        music=[{name: v[name] for name in ("id", "label", "license")}
@@ -555,6 +678,17 @@ def create_app():
             response.call_on_close(remote["Body"].close)
         return response
 
+    @app.post("/api/drafts/<int:draft_id>/retry-delivery")
+    def retry_delivery(draft_id):
+        body()
+        if os.environ.get("ENABLE_PUBLISHING") != "true":
+            abort(503, "Publishing is disabled")
+        due = int(time.time())
+        platforms = store.retry_unsubmitted(
+            g.db, draft_id, due, lambda timezone: day_range(due, ZoneInfo(timezone))
+        )
+        return jsonify(platforms=platforms)
+
     @app.post("/api/drafts/<int:draft_id>/reconcile")
     def reconcile(draft_id):
         data = body()
@@ -630,6 +764,8 @@ def create_app():
         body()
         if platform not in CONNECTIONS:
             abort(404)
+        if not oauth_status()[platform]:
+            abort(503, f"{platform.title()} OAuth settings are missing or invalid")
         state = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
@@ -667,6 +803,7 @@ def create_app():
             previous = g.db.execute("SELECT account FROM connections WHERE platform=?", (platform,)).fetchone()
             if previous and previous[0] != account:
                 return redirect("/?connection=disconnect-first")
+            g.db.execute("DELETE FROM preferences WHERE key=?", ("integration-check:" + platform,))
             g.db.execute("""
                 INSERT INTO connections VALUES(?,?,?,?)
                 ON CONFLICT(platform) DO UPDATE SET account=excluded.account,label=excluded.label,secret=excluded.secret

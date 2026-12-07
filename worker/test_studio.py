@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
@@ -123,6 +124,74 @@ class StudioTest(unittest.TestCase):
         worker.recover(self.db)
         self.assertEqual(store.drafts(self.db)[0]["deliveries"][0]["state"], "unknown")
         self.assertFalse(worker.step_publish(self.db, self.directory, int(time.time())))
+
+    def test_retry_only_submits_unattempted_platforms(self):
+        self.login()
+        self.connect()
+        draft = self.seed()
+        self.assertEqual(self.prepare(draft, ["youtube", "instagram"]).status_code, 200)
+        artifact = self.directory / "media" / str(draft) / "video.mp4"
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b"local artifact fixture")
+        with self.db:
+            self.db.execute("UPDATE jobs SET status='needs_review' WHERE id=?", (draft,))
+            self.db.execute("UPDATE deliveries SET state='unknown' WHERE platform='instagram'")
+            self.db.execute("UPDATE deliveries SET state='blocked' WHERE platform='youtube'")
+        retry = f"/api/drafts/{draft}/retry-delivery"
+        self.assertEqual(self.post(retry, {}).json, {"platforms": ["youtube"]})
+        self.assertEqual(self.post(retry, {}).status_code, 400)
+        with patch.object(worker.accounts, "access_token", return_value="mock"), patch.object(
+            worker, "youtube_upload", return_value={"id": "recovered_short"}
+        ) as youtube, patch.object(worker, "instagram_upload") as instagram:
+            self.assertTrue(worker.step_publish(self.db, self.directory, int(time.time())))
+            youtube.assert_called_once()
+            instagram.assert_not_called()
+        result = store.drafts(self.db)[0]
+        self.assertEqual(result["status"], "needs_review")
+        self.assertEqual({d["platform"]: d["state"] for d in result["deliveries"]},
+                         {"instagram": "unknown", "youtube": "posted"})
+        self.assertEqual(self.post(retry, {}).status_code, 400)
+
+    def test_recovery_recognizes_a_delivery_already_recorded(self):
+        self.login()
+        self.connect(("youtube",))
+        draft = self.seed()
+        self.assertEqual(self.prepare(draft, ["youtube"]).status_code, 200)
+        with self.db:
+            self.db.execute("UPDATE jobs SET status='running' WHERE id=?", (draft,))
+            self.db.execute("UPDATE deliveries SET state='posted',remote_id='saved_clip' WHERE draft_id=?", (draft,))
+        worker.recover(self.db)
+        self.assertEqual(store.drafts(self.db)[0]["status"], "posted")
+        self.assertFalse(worker.step_publish(self.db, self.directory, int(time.time())))
+
+    def test_drive_oauth_saves_encrypted_token_and_checks_read_access(self):
+        from accounts import unseal
+        self.assertEqual(self.client.get("/api/integrations").status_code, 401)
+        self.login()
+        self.assertEqual(self.post("/api/connections/drive/authorize", {}).status_code, 503)
+        with patch.dict(os.environ, {"DRIVE_CLIENT_ID": "fixture-drive-id", "DRIVE_CLIENT_SECRET": "fixture-secret"}):
+            status = self.client.get("/api/integrations").json
+            self.assertTrue(status["oauth"]["drive"])
+            self.assertNotIn("fixture-secret", json.dumps(status))
+            consent = self.post("/api/connections/drive/authorize", {}).json["url"]
+            params = parse_qs(urlsplit(consent).query)
+            self.assertEqual(params["redirect_uri"], [ORIGIN + "/oauth/drive"])
+            self.assertEqual(params["code_challenge_method"], ["S256"])
+            callback = "/oauth/drive?state=" + params["state"][0] + "&code=fixture-grant"
+            with patch("studio.accounts.exchange", return_value=("account-drive", "Drive", {"refresh": "fixture-token"})):
+                self.assertEqual(self.client.get(callback).location, "/?connection=connected")
+            self.assertEqual(self.client.get(callback).status_code, 403)
+            token = self.db.execute("SELECT secret FROM connections WHERE platform='drive'").fetchone()[0]
+            self.assertNotIn(b"fixture-token", token)
+            self.assertEqual(unseal(token), {"refresh": "fixture-token"})
+            with patch("studio.accounts.access_token", return_value="mock"), patch(
+                "studio.accounts.drive_files", return_value={"files": []}
+            ) as list_files:
+                verified = self.post("/api/integrations/drive/check", {})
+                list_files.assert_called_once_with("mock", "root", None)
+            self.assertEqual(verified.status_code, 200)
+            self.assertIn("read-only", verified.json["detail"])
+            self.assertEqual(self.client.get("/api/integrations").json["checks"]["drive"], verified.json)
 
     def test_autopilot_requires_explicit_opt_in_and_reject_resets(self):
         self.login()
@@ -301,6 +370,26 @@ class StudioTest(unittest.TestCase):
             counter = next(item for item in self.client.get("/api/studio").json["quota"] if item["name"] == "Pexels")
         self.assertEqual(counter, {"name": "Pexels", "used": 1, "limit": 1})
         call.assert_called_once()
+
+    def test_access_requests_are_opt_in_and_private(self):
+        route = "/api/access-requests"
+        data = {"email": "creator@example.test", "niche": "Gardening"}
+        self.assertEqual(self.client.get("/signup").status_code, 404)
+        self.assertEqual(self.post(route, data).status_code, 404)
+        with patch.dict(os.environ, {"STUDIO_ENABLE_ACCESS_REQUESTS": "true"}):
+            with self.client.get("/signup") as response:
+                self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.client.post(route, json=data).status_code, 403)
+            self.assertEqual(self.post(route, data).status_code, 202)
+            self.assertEqual(self.post(route, {**data, "email": "Creator@example.test"}).status_code, 202)
+            self.assertEqual(self.client.get(route).status_code, 401)
+            self.assertEqual(self.client.get("/api/studio").status_code, 401)
+            self.login()
+            items = self.client.get(route).json["items"]
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["email"], data["email"])
+            self.assertEqual(self.post(f"{route}/{items[0]['id']}/remove", {}).status_code, 200)
+            self.assertEqual(self.client.get(route).json["items"], [])
 
     def test_persistent_schema_can_reopen_existing_queue(self):
         old = self.directory / "legacy.sqlite3"

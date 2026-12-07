@@ -63,6 +63,10 @@ def migrate(path):
             key TEXT NOT NULL, bucket INTEGER NOT NULL,
             used INTEGER NOT NULL, PRIMARY KEY(key,bucket)
         );
+        CREATE TABLE IF NOT EXISTS access_requests(
+            id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE,
+            niche TEXT NOT NULL, created INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS studio_sessions(
             digest TEXT PRIMARY KEY, expires INTEGER NOT NULL
         );
@@ -192,6 +196,21 @@ def review(db, draft_id, approve):
             cancel_automatic(db)
 
 
+def check_posting_limit(db, draft_id, day_start, day_end, daily_limit):
+    count = db.execute("""
+        SELECT COUNT(*) FROM jobs j JOIN studio_drafts s ON s.id=j.id
+        WHERE j.id<>? AND (
+            (j.due>=? AND j.due<? AND j.status IN ('scheduled','running','posted','needs_review'))
+            OR EXISTS (
+                SELECT 1 FROM deliveries d WHERE d.draft_id=j.id
+                AND d.state='posted' AND d.posted_at>=? AND d.posted_at<?
+            )
+        )
+    """, (draft_id, day_start, day_end, day_start, day_end)).fetchone()[0]
+    if count >= daily_limit:
+        raise ValueError("Daily posting limit reached")
+
+
 def reserve_publication(db, draft_id, due, platforms, day_start, day_end, daily_limit, from_draft=False):
     row = db.execute("""
         SELECT j.status,s.media_hash FROM jobs j JOIN studio_drafts s ON j.id=s.id
@@ -199,12 +218,7 @@ def reserve_publication(db, draft_id, due, platforms, day_start, day_end, daily_
     """, (draft_id,)).fetchone()
     if row is None or row["status"] != ("draft" if from_draft else "approved"):
         raise ValueError("The draft must have a ready video and the required approval")
-    count = db.execute("""
-        SELECT COUNT(*) FROM jobs WHERE due>=? AND due<? AND status IN
-        ('scheduled','running','posted','needs_review') AND id IN (SELECT id FROM studio_drafts)
-    """, (day_start, day_end)).fetchone()[0]
-    if count >= daily_limit:
-        raise ValueError("Daily posting limit reached")
+    check_posting_limit(db, draft_id, day_start, day_end, daily_limit)
     for platform in platforms:
         account = db.execute("SELECT account FROM connections WHERE platform=?", (platform,)).fetchone()
         if account is None:
@@ -225,9 +239,41 @@ def schedule(db, draft_id, due, platforms, day_start, day_end):
         reserve_publication(db, draft_id, due, platforms, day_start, day_end, config["daily_limit"])
 
 
+def retry_unsubmitted(db, draft_id, due, bounds_for_timezone):
+    with transaction(db):
+        config = settings(db)
+        if config["paused"]:
+            raise ValueError("Publishing is paused")
+        draft = db.execute("""
+            SELECT 1 FROM jobs j JOIN studio_drafts s ON s.id=j.id
+            WHERE j.id=? AND j.status='needs_review' AND s.media_state='ready'
+        """, (draft_id,)).fetchone()
+        if not draft:
+            raise ValueError("Only a ready draft that needs review can be retried")
+        eligible = db.execute("""
+            SELECT d.platform FROM deliveries d
+            JOIN connections c ON c.platform=d.platform AND c.account=d.account
+            WHERE d.draft_id=? AND d.state IN ('reserved','blocked')
+        """, (draft_id,)).fetchall()
+        if not eligible:
+            raise ValueError("Reconnect the original account for a delivery that was never submitted")
+        check_posting_limit(db, draft_id, *bounds_for_timezone(config["timezone"]), config["daily_limit"])
+        db.execute("""
+            UPDATE deliveries SET state=CASE WHEN EXISTS (
+                SELECT 1 FROM connections c
+                WHERE c.platform=deliveries.platform AND c.account=deliveries.account
+            ) THEN 'reserved' ELSE 'blocked' END
+            WHERE draft_id=? AND state IN ('reserved','blocked')
+        """, (draft_id,))
+        db.execute("UPDATE posting_slots SET draft_id=NULL WHERE draft_id=?", (draft_id,))
+        db.execute("UPDATE jobs SET status='scheduled',due=?,result=NULL WHERE id=?", (due, draft_id))
+        return [row["platform"] for row in eligible]
+
+
 def disconnect(db, platform):
     with transaction(db):
         row = db.execute("DELETE FROM connections WHERE platform=? RETURNING secret", (platform,)).fetchone()
+        db.execute("DELETE FROM preferences WHERE key=?", ("integration-check:" + platform,))
         if platform in ("youtube", "instagram"):
             db.execute("UPDATE settings SET autopilot=0 WHERE id=1")
             cancel_automatic(db)

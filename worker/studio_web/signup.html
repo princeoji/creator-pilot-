@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Request access · Creator Pilot</title>
+  <link href="/static/studio.css" rel="stylesheet">
+  <script src="/static/signup.js" defer></script>
+</head>
+<body>
+  <main class="login">
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">↗</span>Creator Pilot</a>
+    <h1>Request access</h1>
+    <form id="signup">
+      <label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+      <label>Content niche<input name="niche" maxlength="100" required></label>
+      <button class="primary" type="submit">Submit request</button>
+    </form>
+    <p id="signup-status" role="status"></p>
+    <p><a href="/privacy">Privacy and data deletion</a></p>
+  </main>
+</body>
+</html>
