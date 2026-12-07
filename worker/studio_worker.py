@@ -278,7 +278,7 @@ def populate(db, config):
                     break
         if config.get("stock_auto") and store.increment(db, "automatic-stock", 86400, config["daily_limit"]):
             voice = voice_catalog()[config["auto_voice"]]
-            ideas = trends("IN", config["niche"], []) if os.environ.get("ENABLE_TRENDS") == "true" else []
+            ideas = trends("IN", config["niche"], [], db) if os.environ.get("ENABLE_TRENDS") == "true" else []
             recent = {row[0] for row in db.execute("SELECT source_key FROM studio_drafts WHERE source_key IS NOT NULL")}
             idea = next((item for item in ideas if "trend:" + item["id"] not in recent), None)
             if idea is None:

@@ -172,7 +172,7 @@ def render_job(db, draft, spec, data_dir):
             clips, seen = [], set()
             for index, shot in enumerate(spec["shots"]):
                 clip = tmp / f"stock{index}.mp4"
-                sources.append(stock_download(shot, clip, seen))
+                sources.append(stock_download(shot, clip, seen, db))
                 clips.append(clip)
             compose(audio, clips, duration, output, "", tmp)
             if transcribe(audio, srt, spec):

@@ -24,7 +24,7 @@ from werkzeug.security import check_password_hash
 
 import accounts
 import artifact_storage
-from providers import ProviderError, generate, pexels, trends
+from providers import ProviderError, generate, pexels, quota_snapshot, trends
 import studio_store as store
 from studio_media import music_catalog, synthesize, voice_catalog
 
@@ -298,7 +298,7 @@ def create_app():
         events = [dict(row) for row in g.db.execute("""
             SELECT created,message FROM studio_events ORDER BY id DESC LIMIT 15
         """)]
-        return jsonify(automation=error[0] if error else None, events=events, settings=store.settings(g.db), drafts=store.drafts(g.db), accounts=connections,
+        return jsonify(automation=error[0] if error else None, events=events, quota=quota_snapshot(g.db), settings=store.settings(g.db), drafts=store.drafts(g.db), accounts=connections,
                        publishing=os.environ.get("ENABLE_PUBLISHING") == "true",
                        providers={name: os.environ.get(flag) == "true" for name, flag in (
                            ("ai", "ENABLE_AI"), ("stock", "ENABLE_ASSETS"), ("trends", "ENABLE_TRENDS"))},
@@ -369,18 +369,14 @@ def create_app():
             not re.fullmatch(r"UC[A-Za-z0-9_-]{22}", channel) for channel in channels
         ):
             raise ValueError("Specify a country code and up to five YouTube channel IDs")
-        if not store.increment(g.db, "trends", 86400, 20):
-            abort(429)
         niche = request.args.get("niche", store.settings(g.db)["niche"])[:100]
-        return jsonify(items=trends(region, niche, channels), source="YouTube Data API")
+        return jsonify(items=trends(region, niche, channels, g.db), source="YouTube Data API")
 
     @app.get("/api/stock")
     def stock():
-        if not store.increment(g.db, "pexels-search", 86400, 20):
-            abort(429)
         query = string(request.args, "q", 80, required=True)
         return jsonify(items=[{"id": v["id"], "creator": v.get("user", {}).get("name"),
-                               "source": v["url"]} for v in pexels(query)])
+                               "source": v["url"]} for v in pexels(query, g.db)])
 
     @app.post("/api/voice")
     def preview_voice():
@@ -528,8 +524,10 @@ def create_app():
                          (draft_id,))
         path = directory / "media" / str(draft_id)
         artifact_storage.delete(draft_id)
-        if path.exists():
+        try:
             shutil.rmtree(path)
+        except FileNotFoundError:
+            pass
         with g.db:
             g.db.execute("UPDATE studio_drafts SET media_state='deleted' WHERE id=? AND media_state='deleting'",
                          (draft_id,))

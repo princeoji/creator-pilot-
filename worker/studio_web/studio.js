@@ -581,6 +581,11 @@ function preferences() {
     await refresh();
     notify("Publishing paused.");
   }));
+  rows($("#quota-usage"), state.quota, item => {
+    const entry = node("div", null, "row-header");
+    entry.append(node("span", item.name), node("span", item.used + " / " + item.limit, "pill"));
+    return entry;
+  }, "No quota counters are available.");
   $("#automation-status").textContent = state.automation || "No automation errors have been recorded.";
   if (state.events.length) {
     const log = node("ul");

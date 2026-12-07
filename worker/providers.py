@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 from statistics import median
 from urllib.parse import urlsplit
 
@@ -22,6 +23,24 @@ def response_json(response):
 
 def configured(flag, key):
     return os.environ.get(flag) == "true" and bool(os.environ.get(key))
+
+
+def daily_limit(provider, default):
+    return max(0, int(os.environ.get(f"{provider}_DAILY_REQUESTS", default)))
+
+
+def quota_snapshot(db):
+    now = int(time.time()) // 86400
+    result = []
+    for name, key, limit in (
+        ("Gemini", "GEMINI", daily_limit("GEMINI", 10)),
+        ("Groq", "GROQ", daily_limit("GROQ", 10)),
+        ("Pexels", "PEXELS", daily_limit("PEXELS", 40)),
+        ("YouTube trend searches", "trends", 20),
+    ):
+        row = db.execute("SELECT used FROM usage WHERE key=? AND bucket=?", (key, now)).fetchone()
+        result.append({"name": name, "used": row[0] if row else 0, "limit": limit})
+    return result
 
 
 def generate(db, topic, niche, language, mode="script", style=""):
@@ -48,7 +67,7 @@ def generate(db, topic, niche, language, mode="script", style=""):
         key, model = os.environ.get(f"{provider}_API_KEY"), os.environ.get(f"{provider}_MODEL")
         if not key or not model or not re.fullmatch(r"[a-zA-Z0-9._/-]{1,120}", model):
             continue
-        budget = int(os.environ.get(f"{provider}_DAILY_REQUESTS", "10"))
+        budget = daily_limit(provider, 10)
         if budget <= 0 or not increment(db, provider, 86400, budget):
             continue
         try:
@@ -104,7 +123,11 @@ def youtube_data(path, params, access=None):
                                       params=params, headers=headers, timeout=15, allow_redirects=False))
 
 
-def trends(region, niche, channels):
+def trends(region, niche, channels, db):
+    if not configured("ENABLE_TRENDS", "YOUTUBE_API_KEY"):
+        raise ProviderError("YouTube trends are disabled")
+    if not increment(db, "trends", 86400, 20):
+        raise ProviderError("YouTube trend search limit reached")
     params = {"part": "snippet,statistics", "chart": "mostPopular",
               "regionCode": region, "maxResults": 50}
     if channels:
@@ -146,9 +169,12 @@ def trends(region, niche, channels):
                                              item["views"] or 0), reverse=True)
 
 
-def pexels(query):
+def pexels(query, db):
     if not configured("ENABLE_ASSETS", "PEXELS_API_KEY"):
         raise ProviderError("Pexels assets are disabled")
+    limit = daily_limit("PEXELS", 40)
+    if not limit or not increment(db, "PEXELS", 86400, limit):
+        raise ProviderError("Pexels daily request limit reached")
     return response_json(requests.get(
         "https://api.pexels.com/videos/search",
         headers={"Authorization": os.environ["PEXELS_API_KEY"]},
@@ -157,8 +183,8 @@ def pexels(query):
     )).get("videos", [])
 
 
-def stock_download(query, destination, skip):
-    for video in pexels(query):
+def stock_download(query, destination, skip, db):
+    for video in pexels(query, db):
         if video["id"] in skip:
             continue
         choices = [item for item in video.get("video_files", [])
@@ -175,11 +201,12 @@ def stock_download(query, destination, skip):
                     continue
                 try:
                     size = 0
+                    deadline = time.monotonic() + 180
                     with destination.open("xb") as file:
                         for block in r.iter_content(65536):
                             size += len(block)
-                            if size > 100 * 1024 * 1024:
-                                raise ProviderError("Stock clip exceeds the download limit")
+                            if time.monotonic() > deadline or size > 100 * 1024 * 1024:
+                                raise ProviderError("Stock clip exceeds the transfer limit")
                             file.write(block)
                     if not size:
                         raise ProviderError("Stock clip was empty")

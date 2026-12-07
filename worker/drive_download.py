@@ -1,5 +1,5 @@
 """Download an authorized Drive video into a new local file with a size cap."""
-import os, re, pathlib, requests
+import os, re, pathlib, time, requests
 from integrations import token
 
 def download(file_id, output, max_bytes=200*1024*1024, access_token=None):
@@ -19,11 +19,12 @@ def download(file_id, output, max_bytes=200*1024*1024, access_token=None):
         with requests.get(url,headers=headers,params={"alt":"media"},stream=True,timeout=(15,60),allow_redirects=False) as response:
             if response.status_code != 200: raise ValueError("Drive media download failed")
             total=0
+            deadline = time.monotonic() + 300
             with out.open("xb") as f:
                 created=True
                 for chunk in response.iter_content(65536):
                     total+=len(chunk)
-                    if total>max_bytes: raise ValueError("Size limit exceeded")
+                    if total>max_bytes or time.monotonic() > deadline: raise ValueError("Drive transfer limit exceeded")
                     f.write(chunk)
     except Exception:
         if created: out.unlink(missing_ok=True)

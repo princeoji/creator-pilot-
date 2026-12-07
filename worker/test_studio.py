@@ -283,6 +283,25 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(store.drafts(self.db)[0]["status"], "posted")
 
+
+    def test_stock_search_reports_shared_daily_request_limit(self):
+        self.login()
+        import requests
+        from providers import ProviderError, pexels
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"videos":[]}'
+        with patch.dict(os.environ, {"ENABLE_ASSETS": "true", "PEXELS_API_KEY": "fixture",
+                                    "PEXELS_DAILY_REQUESTS": "1"}), patch(
+            "providers.requests.get", return_value=response
+        ) as call:
+            self.assertEqual(self.client.get("/api/stock?q=sky").status_code, 200)
+            with self.assertRaisesRegex(ProviderError, "daily request limit"):
+                pexels("second query", self.db)
+            counter = next(item for item in self.client.get("/api/studio").json["quota"] if item["name"] == "Pexels")
+        self.assertEqual(counter, {"name": "Pexels", "used": 1, "limit": 1})
+        call.assert_called_once()
+
     def test_persistent_schema_can_reopen_existing_queue(self):
         old = self.directory / "legacy.sqlite3"
         import queue_store
@@ -305,7 +324,7 @@ class MediaTest(unittest.TestCase):
             subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
                             "-i", "testsrc2=size=360x640:rate=24", "-t", "1", "-c:v",
                             "libx264", "-threads", "2", str(fixture)], check=True)
-            def stock(query, destination, _seen):
+            def stock(query, destination, _seen, _db):
                 destination.write_bytes(fixture.read_bytes())
                 return {"source": "local test pattern", "creator": "FFmpeg", "query": query}
             voice = next(model["id"] for model in voice_catalog().values() if model["language"] == "en")
