@@ -15,3 +15,45 @@ jobs:
       - run: python -m unittest discover -s worker -p 'test_*.py'
       - run: find api -name '*.mjs' -exec node --check {} \;
       - run: node --check worker/studio_web/studio.js
+  deployment-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build studio image
+        run: docker build -t creator-pilot:local .
+      - name: Verify web and worker on a shared volume
+        run: |
+          docker run --rm --network none creator-pilot:local python -c '
+          import secrets
+          from cryptography.fernet import Fernet
+          from werkzeug.security import generate_password_hash
+          print("STUDIO_PASSWORD_HASH=\x27" + generate_password_hash(secrets.token_urlsafe(32)) + "\x27")
+          print("STUDIO_SESSION_KEY=" + secrets.token_urlsafe(48))
+          print("STUDIO_TOKEN_KEY=" + Fernet.generate_key().decode())
+          print("ENABLE_PUBLISHING=false")
+          ' > .env
+          docker compose up -d --no-build --wait --wait-timeout 90
+          for attempt in $(seq 1 12); do
+            if curl -fsS http://localhost:3000/health | python -c 'import json,sys; assert json.load(sys.stdin)["worker"]'; then
+              break
+            fi
+            if [ "$attempt" -eq 12 ]; then
+              docker compose logs
+              exit 1
+            fi
+            sleep 2
+          done
+          docker compose exec -T web python -c '
+          import os
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from studio_media import probe, synthesize
+          assert os.getuid() == 10001
+          with TemporaryDirectory() as tmp:
+              preview = Path(tmp) / "preview.wav"
+              synthesize("नमस्ते, आपका स्वागत है।", "espeak-hi-f3", 1, preview)
+              assert float(probe(preview)["format"]["duration"]) > 1
+          '
+      - name: Tear down test deployment
+        if: always()
+        run: docker compose down -v

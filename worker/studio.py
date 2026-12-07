@@ -1,5 +1,6 @@
 """Creator Pilot's single-operator web app and same-origin API."""
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -17,11 +18,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 from cryptography.fernet import InvalidToken
-from flask import Flask, abort, g, jsonify, redirect, request, send_file, session
+from flask import Flask, Response, abort, g, jsonify, redirect, request, send_file, session
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash
 
 import accounts
+import artifact_storage
 from providers import ProviderError, generate, pexels, trends
 import studio_store as store
 from studio_media import music_catalog, synthesize, voice_catalog
@@ -137,7 +139,9 @@ def create_app():
 
     @app.before_request
     def security():
-        if request.path.startswith(("/static/", "/media/fetch/")) or request.path in {"/", "/health"}:
+        if request.path.startswith(("/static/", "/media/fetch/", "/privacy/deletion/")) or request.path in {
+            "/", "/health", "/privacy", "/privacy/instagram-deletion"
+        }:
             return
         g.db = store.open_store(db_path)
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
@@ -200,6 +204,60 @@ def create_app():
     def home():
         return app.send_static_file("index.html")
 
+    @app.get("/privacy")
+    def privacy():
+        return app.send_static_file("privacy.html")
+
+    @app.post("/privacy/instagram-deletion")
+    def instagram_deletion():
+        callback_secret = os.environ.get("META_CALLBACK_SECRET")
+        if not callback_secret:
+            abort(503)
+        signed = request.form.get("signed_request", "")
+        try:
+            signature, encoded = signed.split(".", 1)
+            decoded = base64.urlsafe_b64decode(signature + "=" * (-len(signature) % 4))
+            expected = hmac.digest(callback_secret.encode(), encoded.encode(), "sha256")
+            if not hmac.compare_digest(decoded, expected):
+                abort(403)
+            payload = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+            account = str(payload["user_id"])
+            if payload.get("algorithm", "").upper() != "HMAC-SHA256" or not re.fullmatch(r"[0-9]{1,30}", account):
+                abort(403)
+        except (KeyError, TypeError, AttributeError, ValueError, binascii.Error):
+            abort(403)
+        digest = store.session_digest(signed)
+        with closing(store.open_store(db_path)) as db, store.transaction(db):
+            existing = db.execute("SELECT code FROM privacy_requests WHERE digest=?", (digest,)).fetchone()
+            code = existing[0] if existing else secrets.token_urlsafe(24)
+            if not existing:
+                db.execute("INSERT INTO privacy_requests VALUES(?,?,?)", (digest, code, int(time.time())))
+                removed = db.execute("DELETE FROM connections WHERE platform='instagram' AND account=?", (account,))
+                if removed.rowcount:
+                    db.execute("UPDATE settings SET autopilot=0 WHERE id=1")
+                    store.cancel_automatic(db)
+                db.execute("""
+                    UPDATE jobs SET status='needs_review',result='Instagram data was removed at account request.'
+                    WHERE status IN ('scheduled','running') AND id IN (
+                        SELECT draft_id FROM deliveries WHERE platform='instagram' AND account=?
+                    )
+                """, (account,))
+                db.execute("""
+                    UPDATE deliveries SET state='removed',account=?,remote_id=NULL,permalink=NULL,posted_at=NULL
+                    WHERE platform='instagram' AND account=?
+                """, ("removed-" + code, account))
+        return jsonify(url=f"{origin}/privacy/deletion/{code}", confirmation_code=code)
+
+    @app.get("/privacy/deletion/<code>")
+    def deletion_status(code):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32}", code):
+            abort(404)
+        with closing(store.open_store(db_path)) as db:
+            record = db.execute("SELECT 1 FROM privacy_requests WHERE code=?", (code,)).fetchone()
+        if not record:
+            abort(404)
+        return jsonify(status="completed")
+
     @app.get("/health")
     def health():
         with closing(store.open_store(db_path)) as db:
@@ -237,7 +295,10 @@ def create_app():
     def dashboard():
         connections = [dict(row) for row in g.db.execute("SELECT platform,account,label FROM connections")]
         error = g.db.execute("SELECT value FROM preferences WHERE key='automation'").fetchone()
-        return jsonify(automation=error[0] if error else None, settings=store.settings(g.db), drafts=store.drafts(g.db), accounts=connections,
+        events = [dict(row) for row in g.db.execute("""
+            SELECT created,message FROM studio_events ORDER BY id DESC LIMIT 15
+        """)]
+        return jsonify(automation=error[0] if error else None, events=events, settings=store.settings(g.db), drafts=store.drafts(g.db), accounts=connections,
                        publishing=os.environ.get("ENABLE_PUBLISHING") == "true",
                        providers={name: os.environ.get(flag) == "true" for name, flag in (
                            ("ai", "ENABLE_AI"), ("stock", "ENABLE_ASSETS"), ("trends", "ENABLE_TRENDS"))},
@@ -282,7 +343,7 @@ def create_app():
         niche = string(data, "niche", 100)
         if flags["stock_auto"] and (not niche or voice not in voice_catalog()):
             raise ValueError("Set a niche and choose an installed voice for automatic stock drafts")
-        store.save_settings(g.db, dict(niche=niche, timezone=timezone, times=sorted(set(times)),
+        store.save_settings(g.db, dict(niche=niche, style=string(data, "style", 300), timezone=timezone, times=sorted(set(times)),
                                        platforms=platforms, daily_limit=limit, drive_folder=folder,
                                        auto_voice=voice, **flags), activation)
         return jsonify(settings=store.settings(g.db))
@@ -294,10 +355,11 @@ def create_app():
         if language not in {"en", "hi"}:
             raise ValueError("Choose English or Hindi")
         mode = string(data, "mode", 6, "script")
-        if mode not in {"script", "hooks"}:
-            raise ValueError("Choose script or hooks")
+        if mode not in {"script", "hooks", "ideas"}:
+            raise ValueError("Choose a script, hooks, or ideas")
+        config = store.settings(g.db)
         return jsonify(generate(g.db, string(data, "topic", 500, required=True),
-                                store.settings(g.db)["niche"], language, hooks=mode == "hooks"))
+                                config["niche"], language, mode=mode, style=config.get("style", "")))
 
     @app.get("/api/trends")
     def find_trends():
@@ -350,6 +412,38 @@ def create_app():
             source_key = row[0] + ":" + file_id
         draft_id = store.create_draft(g.db, draft_spec(data, source), source, source_key)
         return jsonify(id=draft_id), 201
+
+    @app.post("/api/drafts/<int:draft_id>/retry-render")
+    def retry_render(draft_id):
+        body()
+        with store.transaction(g.db):
+            result = g.db.execute("""
+                UPDATE studio_drafts SET media_state='queued',error=NULL
+                WHERE id=? AND media_state='failed'
+                AND EXISTS(SELECT 1 FROM jobs WHERE id=? AND status='draft')
+            """, (draft_id, draft_id))
+            if result.rowcount != 1:
+                raise ValueError("Only an unreviewed draft with a failed render can be retried")
+        return jsonify(ok=True)
+
+    @app.post("/api/drafts/<int:draft_id>/metadata")
+    def edit_metadata(draft_id):
+        data = body()
+        with store.transaction(g.db):
+            row = g.db.execute("""
+                SELECT s.spec FROM studio_drafts s JOIN jobs j ON j.id=s.id
+                WHERE s.id=? AND j.status='draft' AND s.media_state='ready'
+            """, (draft_id,)).fetchone()
+            if not row:
+                raise ValueError("Metadata can be edited on a ready draft before approval")
+            spec = json.loads(row["spec"])
+            updates = draft_spec({**spec, **{field: data[field] for field in
+                                            ("title", "caption", "hashtags", "privacy") if field in data}}, "drive")
+            for field in ("title", "caption", "hashtags", "privacy"):
+                spec[field] = updates[field]
+            g.db.execute("UPDATE studio_drafts SET spec=? WHERE id=?", (json.dumps(spec), draft_id))
+            g.db.execute("UPDATE jobs SET topic=? WHERE id=?", (spec["title"], draft_id))
+        return jsonify(ok=True)
 
     @app.post("/api/drafts/<int:draft_id>/review")
     def review(draft_id):
@@ -419,10 +513,12 @@ def create_app():
         body()
         with store.transaction(g.db):
             row = g.db.execute("""
-                UPDATE studio_drafts SET media_state='deleted',spec=CASE WHEN
+                UPDATE studio_drafts SET media_state='deleting',source_key=CASE WHEN
+                    EXISTS(SELECT 1 FROM deliveries WHERE draft_id=studio_drafts.id)
+                    OR media_state IN ('ready','deleting') THEN source_key ELSE NULL END, spec=CASE WHEN
                     id IN (SELECT id FROM jobs WHERE status IN ('posted','needs_review'))
                     THEN spec ELSE '{}' END
-                WHERE id=? AND media_state IN ('ready','failed','queued')
+                WHERE id=? AND media_state IN ('ready','failed','queued','deleting')
                 AND id IN (SELECT id FROM jobs WHERE status NOT IN ('scheduled','running'))
                 RETURNING id
             """, (draft_id,)).fetchone()
@@ -431,8 +527,76 @@ def create_app():
             g.db.execute("UPDATE jobs SET status='archived' WHERE id=? AND status IN ('draft','approved','rejected')",
                          (draft_id,))
         path = directory / "media" / str(draft_id)
+        artifact_storage.delete(draft_id)
         if path.exists():
             shutil.rmtree(path)
+        with g.db:
+            g.db.execute("UPDATE studio_drafts SET media_state='deleted' WHERE id=? AND media_state='deleting'",
+                         (draft_id,))
+        return jsonify(ok=True)
+
+    def send_artifact(draft_id, filename):
+        media_type = "video/mp4" if filename == "video.mp4" else "application/x-subrip"
+        media = directory / "media" / str(draft_id) / filename
+        if media.is_file():
+            return send_file(media, conditional=True, mimetype=media_type)
+        byte_range = request.headers.get("Range")
+        if byte_range and not re.fullmatch(r"bytes=(?:[0-9]{1,12}-[0-9]{0,12}|-[0-9]{1,12})", byte_range):
+            abort(416)
+        try:
+            remote = artifact_storage.get(draft_id, filename, byte_range, request.method == "HEAD")
+        except artifact_storage.ArtifactMissing:
+            abort(404)
+        fields = {"Accept-Ranges": "bytes", "Content-Length": str(remote["ContentLength"])}
+        if "ContentRange" in remote:
+            fields["Content-Range"] = remote["ContentRange"]
+        response = Response(remote["Body"].iter_chunks() if "Body" in remote else None,
+                            status=206 if "ContentRange" in remote else 200,
+                            headers=fields, mimetype=media_type)
+        if "Body" in remote:
+            response.call_on_close(remote["Body"].close)
+        return response
+
+    @app.post("/api/drafts/<int:draft_id>/reconcile")
+    def reconcile(draft_id):
+        data = body()
+        platform = string(data, "platform", 15, required=True)
+        remote_id = string(data, "remote_id", 80, required=True)
+        row = g.db.execute("""
+            SELECT d.account FROM deliveries d JOIN jobs j ON j.id=d.draft_id
+            WHERE d.draft_id=? AND d.platform=? AND d.state='unknown' AND j.status='needs_review'
+        """, (draft_id, platform)).fetchone()
+        if platform not in PLATFORMS or not row or not ID.fullmatch(remote_id):
+            raise ValueError("Select an uncertain delivery and enter the platform media ID")
+        account = row["account"]
+        token = accounts.access_token(g.db, platform, account)
+        permalink = None
+        if platform == "youtube":
+            candidates = accounts.youtube_data("videos", {"part": "snippet", "id": remote_id}, token)
+            verified = any(item["id"] == remote_id and item["snippet"]["channelId"] == account
+                           for item in candidates.get("items", []))
+        else:
+            recent = accounts.instagram_get(account + "/media", token, "id,permalink,media_type")
+            found = next((item for item in recent.get("data", []) if item["id"] == remote_id), None)
+            verified = found is not None
+            permalink = found.get("permalink") if found else None
+        if not verified:
+            raise ValueError("The connected account did not confirm ownership of that post")
+        with store.transaction(g.db):
+            if g.db.execute("SELECT 1 FROM deliveries WHERE platform=? AND account=? AND remote_id=?",
+                            (platform, account, remote_id)).fetchone():
+                raise ValueError("That platform ID is already recorded")
+            changed = g.db.execute("""
+                UPDATE deliveries SET state='posted',remote_id=?,permalink=?,posted_at=?
+                WHERE draft_id=? AND platform=? AND state='unknown'
+            """, (remote_id, permalink, int(time.time()), draft_id, platform))
+            if changed.rowcount != 1:
+                raise ValueError("The delivery changed during verification")
+            remaining = g.db.execute("SELECT 1 FROM deliveries WHERE draft_id=? AND state!='posted'",
+                                     (draft_id,)).fetchone()
+            if not remaining:
+                g.db.execute("UPDATE jobs SET status='posted',result='Platform IDs confirmed' WHERE id=?",
+                             (draft_id,))
         return jsonify(ok=True)
 
     @app.get("/api/drafts/<int:draft_id>/<kind>")
@@ -441,10 +605,7 @@ def create_app():
         row = g.db.execute("SELECT media_state FROM studio_drafts WHERE id=?", (draft_id,)).fetchone()
         if not path or not row or row[0] != "ready":
             abort(404)
-        media = directory / "media" / str(draft_id) / path
-        if not media.is_file():
-            abort(404)
-        return send_file(media, conditional=True, mimetype="video/mp4" if kind == "video" else "application/x-subrip")
+        return send_artifact(draft_id, path)
 
     @app.get("/media/fetch/<ticket>")
     def temporary_media(ticket):
@@ -462,10 +623,9 @@ def create_app():
             """, (draft_id,)).fetchone()
         finally:
             db.close()
-        media = directory / "media" / str(draft_id) / "video.mp4"
-        if not posting or not media.is_file():
+        if not posting:
             abort(404)
-        return send_file(media, mimetype="video/mp4", conditional=True)
+        return send_artifact(draft_id, "video.mp4")
 
     @app.post("/api/connections/<platform>/authorize")
     def authorize(platform):

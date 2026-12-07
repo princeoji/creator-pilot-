@@ -1,16 +1,20 @@
 """Process media and dispatch approved deliveries from a persistent worker host."""
 import argparse
-from datetime import datetime, timedelta
+from contextlib import ExitStack
+from datetime import datetime
 import fcntl
 import json
 import os
 from pathlib import Path
 import time
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from zoneinfo import ZoneInfo
 
 import requests
 
 import accounts
+import artifact_storage
 from integrations import youtube_upload
 from providers import ProviderError, generate, response_json, trends
 from studio import data_directory, day_range, draft_spec, external_origin, media_signer
@@ -127,16 +131,27 @@ def step_publish(db, directory, now):
         try:
             active_delivery(db, job, delivery)
             token = accounts.access_token(db, platform, delivery["account"])
-            active_delivery(db, job, delivery)
-            with db:
-                db.execute("UPDATE deliveries SET state='submitting' WHERE draft_id=? AND platform=?",
-                           (job["id"], platform))
-            submitting = True
-            if platform == "youtube":
-                video = directory / "media" / str(job["id"]) / "video.mp4"
-                remote = youtube_upload(video, spec["title"], caption, spec["privacy"], access_token=token)["id"]
-            else:
-                remote = instagram_upload(db, job, delivery, token, caption[:2200])
+            with ExitStack() as stack:
+                if platform == "youtube":
+                    video = directory / "media" / str(job["id"]) / "video.mp4"
+                    if not video.is_file():
+                        temporary = stack.enter_context(TemporaryDirectory(dir=directory))
+                        video = Path(temporary) / "video.mp4"
+                        artifact_storage.restore(job["id"], "video.mp4", video)
+                with store.transaction(db):
+                    active_delivery(db, job, delivery)
+                    reserved = db.execute("""
+                        UPDATE deliveries SET state='submitting' WHERE draft_id=? AND platform=?
+                        AND state='reserved' AND account=?
+                        AND EXISTS (SELECT 1 FROM jobs WHERE id=? AND status='running')
+                    """, (job["id"], platform, delivery["account"], job["id"]))
+                    if reserved.rowcount != 1:
+                        raise ProviderError("The delivery reservation changed")
+                submitting = True
+                if platform == "youtube":
+                    remote = youtube_upload(video, spec["title"], caption, spec["privacy"], access_token=token)["id"]
+                else:
+                    remote = instagram_upload(db, job, delivery, token, caption[:2200])
             remote_id = str(remote)
             if not remote_id or not all(char.isalnum() or char in "_-" for char in remote_id):
                 raise ProviderError("Platform returned an invalid media ID")
@@ -144,14 +159,18 @@ def step_publish(db, directory, now):
             message = ("Verify the platform before taking any action" if submitting
                        else (str(exc) if isinstance(exc, ProviderError) else "Could not prepare delivery"))
             with store.transaction(db):
-                db.execute("UPDATE deliveries SET state=? WHERE draft_id=? AND platform=?",
+                db.execute("UPDATE deliveries SET state=? WHERE draft_id=? AND platform=? AND state!='removed'",
                            ("unknown" if submitting else "blocked", job["id"], platform))
-                db.execute("UPDATE jobs SET status='needs_review',result=? WHERE id=?",
+                db.execute("UPDATE jobs SET status='needs_review',result=? WHERE id=? AND status='running'",
                            (f"{platform.title()}: {message}", job["id"]))
             return True
         with db:
-            db.execute("UPDATE deliveries SET state='posted',remote_id=?,posted_at=? WHERE draft_id=? AND platform=?",
-                       (remote_id, int(time.time()), job["id"], platform))
+            saved = db.execute("""
+                UPDATE deliveries SET state='posted',remote_id=?,posted_at=?
+                WHERE draft_id=? AND platform=? AND state='submitting'
+            """, (remote_id, int(time.time()), job["id"], platform))
+        if not saved.rowcount:
+            return True
         if platform == "instagram" and remote_id.isdigit():
             try:
                 permalink = accounts.instagram_get(remote_id, token, "permalink").get("permalink")
@@ -159,13 +178,13 @@ def step_publish(db, directory, now):
                 permalink = None
             if permalink:
                 with db:
-                    db.execute("UPDATE deliveries SET permalink=? WHERE draft_id=? AND platform=?",
+                    db.execute("UPDATE deliveries SET permalink=? WHERE draft_id=? AND platform=? AND state='posted'",
                                (permalink, job["id"], platform))
     with db:
         total = db.execute("SELECT COUNT(*) FROM deliveries WHERE draft_id=? AND state='posted'",
                            (job["id"],)).fetchone()[0]
         complete = bool(deliveries) and total == len(deliveries)
-        db.execute("UPDATE jobs SET status=?,result=? WHERE id=?",
+        db.execute("UPDATE jobs SET status=?,result=? WHERE id=? AND status='running'",
                    ("posted" if complete else "needs_review",
                     "All platform IDs recorded" if complete else "Delivery record requires review", job["id"]))
     return True
@@ -211,6 +230,9 @@ def activate_slot(db, config, now):
 
 
 def worker_event(db, key, message):
+    if key == "automation":
+        db.execute("INSERT INTO studio_events(created,message) VALUES(?,?)", (int(time.time()), message))
+        db.execute("DELETE FROM studio_events WHERE id <= (SELECT MAX(id)-100 FROM studio_events)")
     db.execute("""
         INSERT INTO preferences VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value
     """, (key, message))
@@ -245,7 +267,7 @@ def populate(db, config):
                         "STUDIO_WHISPER_MODEL") else "off"}, "drive")
                     if os.environ.get("ENABLE_AI") == "true":
                         # AI works from the clip name and niche. It never sees the user's media.
-                        metadata = generate(db, title, config["niche"], spec["language"])
+                        metadata = generate(db, title, config["niche"], spec["language"], style=config.get("style", ""))
                         spec = draft_spec({**spec, **metadata}, "drive")
                     store.create_draft(db, spec, "drive", key)
                     return
@@ -261,13 +283,24 @@ def populate(db, config):
             idea = next((item for item in ideas if "trend:" + item["id"] not in recent), None)
             if idea is None:
                 raise ProviderError("Automatic stock drafts require an unused matching YouTube topic")
-            script = generate(db, idea["title"], config["niche"], voice["language"])
+            script = generate(db, idea["title"], config["niche"], voice["language"], style=config.get("style", ""))
             spec = draft_spec({**script, "voice": config["auto_voice"], "language": voice["language"]}, "stock")
             store.create_draft(db, spec, source_key="trend:" + idea["id"])
     except (KeyError, ValueError, ProviderError, requests.RequestException) as exc:
         detail = str(exc) if isinstance(exc, ProviderError) else "Check automatic ingestion configuration"
         with db:
             worker_event(db, "automation", detail)
+
+
+def run_media(path, directory, stop):
+    db = store.open_store(path)
+    try:
+        while not stop.is_set():
+            populate(db, store.settings(db))
+            step_render(db, directory)
+            stop.wait(10)
+    finally:
+        db.close()
 
 
 def main():
@@ -284,21 +317,29 @@ def main():
             raise SystemExit("A worker already owns this data volume") from None
         store.migrate(path)
         db = store.open_store(path)
+        stop = Event()
+        media = Thread(target=run_media, args=(path, directory, stop), name="media", daemon=True)
         try:
             recover(db)
+            if not args.once:
+                media.start()
             while True:
                 now = int(time.time())
                 with db:
                     worker_event(db, "heartbeat", str(now))
                 config = store.settings(db)
                 activate_slot(db, config, now)
-                if not step_publish(db, directory, now):
-                    populate(db, config)
-                    step_render(db, directory)
+                dispatched = step_publish(db, directory, now)
                 if args.once:
+                    if not dispatched:
+                        populate(db, config)
+                        step_render(db, directory)
                     break
-                time.sleep(10)
+                if not media.is_alive():
+                    raise RuntimeError("Media worker stopped unexpectedly")
+                stop.wait(10)
         finally:
+            stop.set()
             db.close()
 
 

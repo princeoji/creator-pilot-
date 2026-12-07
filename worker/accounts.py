@@ -122,9 +122,10 @@ def revoke(platform, secret):
     if platform == "instagram":
         return
     data = unseal(secret)
-    response_json(requests.post("https://oauth2.googleapis.com/revoke",
-                                data={"token": data["refresh"]},
-                                timeout=15, allow_redirects=False))
+    response = requests.post("https://oauth2.googleapis.com/revoke", data={"token": data["refresh"]},
+                             timeout=15, allow_redirects=False)
+    if not 200 <= response.status_code < 300:
+        raise ProviderError("Google did not confirm revocation")
 
 
 def instagram_get(path, token, fields):

@@ -2,8 +2,8 @@
 
 ## Create and review
 
-1. Sign in with the workspace password and set a niche under **Settings & autopilot**.
-2. In **Discover trends**, select a country and optionally add YouTube channel IDs. Regional results come from YouTube's popular-video chart. Channel comparisons show views relative to the median of other sampled uploads. Channel ages and windows differ, so use the score as a topic signal.
+1. Sign in with the workspace password and set a niche and an optional writing style under **Settings & autopilot**.
+2. In **Discover trends**, select a country and optionally add YouTube channel IDs. Regional results come from YouTube's popular-video chart. Channel comparisons show views relative to the median of other sampled uploads. Channel ages and windows differ, so use the score as a topic signal. **Suggest ideas with AI** creates separately labeled topic ideas.
 3. Choose **Use topic** or enter one in **Video studio**. Generate a script and metadata, try ten opening hooks, or write the narration yourself. Edit the script, caption, hashtags, and stock search phrases before queuing.
 4. Select the narration language, voice, speed, captions, and optionally a configured licensed soundtrack. Play a voice sample and queue the render.
 5. In **Drafts**, refresh until the video is ready. Preview or download it and inspect stock credits. Approve it to schedule, or reject it. Rejection resets the ten-approval streak and disables autopilot.

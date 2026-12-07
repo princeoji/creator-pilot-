@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
+import artifact_storage
 from accounts import access_token
 from captions import captions
 from drive_download import download
@@ -197,7 +198,9 @@ def render_job(db, draft, spec, data_dir):
         if output.stat().st_size > 100 * 1024 * 1024:
             raise ProviderError("Rendered media exceeds the storage limit")
         spec["captions_available"] = srt.exists() and bool(srt.stat().st_size)
+        artifact_storage.put(draft["id"], "video.mp4", output, "video/mp4")
         if spec["captions_available"]:
+            artifact_storage.put(draft["id"], "captions.srt", srt, "application/x-subrip")
             shutil.move(srt, destination / "captions.srt")
         shutil.move(output, destination / "video.mp4")
     return identity, sources

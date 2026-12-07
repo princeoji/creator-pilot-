@@ -170,6 +170,16 @@ function overview() {
 function discover() {
   const form = $("#trend-form");
   input(form, "niche").value = state.settings.niche;
+  const ideas = form.querySelector("[data-action=ideas]");
+  ideas.addEventListener("click", () => handle(ideas, async () => {
+    const result = await api("/api/script", {topic: input(form, "niche").value, mode: "ideas", language: "en"});
+    $("#idea-panel").hidden = false;
+    rows($("#idea-results"), result.ideas, idea => control(idea, () => {
+      nextTopic = idea;
+      location.hash = "create";
+    }), "No AI suggestions generated.");
+    notify("Ideas suggested by " + result.provider + ".");
+  }));
   bindSubmit(form, async values => {
     values.region = values.region.toUpperCase();
     values.channels = split(values.channels, ",").join(",");
@@ -390,7 +400,33 @@ function draftRow(draft) {
     notify(approve ? "Draft approved." : "Draft rejected. Approval streak reset.");
   }
   if (draft.status === "draft") {
-    if (draft.media_state === "ready") actions.append(control("Approve", () => review(true), "primary"));
+    if (draft.media_state === "failed") actions.append(control("Retry render", async () => {
+      await api("/api/drafts/" + draft.id + "/retry-render", {});
+      await refresh();
+      notify("Render queued again.");
+    }));
+    if (draft.media_state === "ready") {
+      actions.append(control("Approve", () => review(true), "primary"));
+      const details = node("details");
+      const form = node("form");
+      details.append(node("summary", "Edit post details"), form);
+      for (const [name, labelText, max] of [["title", "Post title", 100],
+        ["caption", "Post caption", 2000], ["hashtags", "Hashtags separated by spaces", 320]]) {
+        const label = node("label", labelText);
+        const field = node(name === "caption" ? "textarea" : "input");
+        Object.assign(field, {name, maxLength: max, required: name === "title",
+          value: Array.isArray(draft.spec[name]) ? draft.spec[name].join(" ") : draft.spec[name] || ""});
+        label.append(field);
+        form.append(label);
+      }
+      form.append(node("button", "Save post details", "primary"));
+      bindSubmit(form, async values => {
+        await api("/api/drafts/" + draft.id + "/metadata", {...values, hashtags: split(values.hashtags, /\s+/)});
+        await refresh();
+        notify("Post details saved.");
+      });
+      row.append(details);
+    }
     actions.append(control("Reject", () => review(false), "danger"));
   }
   if (draft.status === "approved" && draft.media_state === "ready") {
@@ -400,7 +436,7 @@ function draftRow(draft) {
       row.append(details);
     } else row.append(node("p", "Publishing requires an enabled worker and a connected social account.", "muted"));
   }
-  if (["ready", "failed", "queued"].includes(draft.media_state) && !["scheduled", "running"].includes(draft.status)) {
+  if (["ready", "failed", "queued", "deleting"].includes(draft.media_state) && !["scheduled", "running"].includes(draft.status)) {
     actions.append(control("Delete media", async () => {
       if (!confirm("Delete this draft’s media from the workspace?")) return;
       await api("/api/drafts/" + draft.id + "/delete", {});
@@ -443,6 +479,20 @@ function history() {
         }
       }
       row.append(entry);
+      if (delivery.state === "unknown") {
+        const form = node("form");
+        const label = node("label", "Platform media ID for " + names[delivery.platform]);
+        const field = node("input");
+        Object.assign(field, {name: "remote_id", maxLength: 80, required: true});
+        label.append(field);
+        form.append(label, node("button", "Verify existing post"));
+        bindSubmit(form, async values => {
+          await api("/api/drafts/" + draft.id + "/reconcile", {...values, platform: delivery.platform});
+          await refresh();
+          notify("The connected account confirmed the post.");
+        });
+        row.append(form);
+      }
     }
     return row;
   }, "No deliveries recorded yet.");
@@ -493,7 +543,7 @@ function preferences() {
   const form = $("#settings-form");
   const config = state.settings;
   options(input(form, "auto_voice"), state.voices, "Select a voice");
-  for (const name of ["niche", "timezone", "daily_limit", "drive_folder", "auto_voice"]) {
+  for (const name of ["niche", "style", "timezone", "daily_limit", "drive_folder", "auto_voice"]) {
     input(form, name).value = config[name] || "";
   }
   for (const name of ["autopilot", "paused", "drive_auto", "stock_auto"]) input(form, name).checked = Boolean(config[name]);
@@ -532,6 +582,11 @@ function preferences() {
     notify("Publishing paused.");
   }));
   $("#automation-status").textContent = state.automation || "No automation errors have been recorded.";
+  if (state.events.length) {
+    const log = node("ul");
+    for (const event of state.events) log.append(node("li", dateTime(event.created) + " · " + event.message));
+    $("#automation-status").after(log);
+  }
 }
 
 const pages = {overview, trends: discover, create: compose, drive, drafts() {

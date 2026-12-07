@@ -1,4 +1,7 @@
 """Exercise the studio through login, review, scheduling and delivery recording."""
+import base64
+import hmac
+import io
 import json
 import os
 from pathlib import Path
@@ -94,6 +97,9 @@ class StudioTest(unittest.TestCase):
         draft = self.seed()
         self.assertEqual(self.prepare(draft, ["youtube", "instagram"]).status_code, 200)
         now = int(time.time())
+        artifact = self.directory / "media" / str(draft) / "video.mp4"
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b"local artifact fixture")
         with patch.object(worker.accounts, "access_token", return_value="mock"), patch.object(
             worker, "youtube_upload", return_value={"id": "yt_example"}
         ) as youtube, patch.object(worker, "instagram_upload", side_effect=TimeoutError) as instagram:
@@ -204,6 +210,78 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json["provider"], "Groq")
         self.assertEqual(call.call_count, 2)
+
+
+    def test_media_can_stream_private_storage_with_byte_range(self):
+        self.login()
+        draft = self.seed()
+        body = io.BytesIO(b"1234")
+        body.iter_chunks = lambda: iter((b"1234",))
+        with patch("studio.artifact_storage.get", return_value={
+            "Body": body, "ContentLength": 4, "ContentRange": "bytes 0-3/16",
+        }) as get:
+            with self.client.get(f"/api/drafts/{draft}/video", headers={"Range": "bytes=0-3"}) as response:
+                self.assertEqual(response.status_code, 206)
+                self.assertEqual(response.data, b"1234")
+                self.assertEqual(response.headers["Content-Range"], "bytes 0-3/16")
+            get.assert_called_once_with(draft, "video.mp4", "bytes=0-3", False)
+        self.assertTrue(body.closed)
+
+    def test_preapproval_metadata_and_failed_render_controls(self):
+        self.login()
+        draft = self.seed()
+        self.assertEqual(self.post(f"/api/drafts/{draft}/metadata", {"title": "Revised"}).status_code, 200)
+        self.assertEqual(store.drafts(self.db)[0]["topic"], "Revised")
+        self.assertEqual(self.post(f"/api/drafts/{draft}/review", {"approve": True}).status_code, 200)
+        self.assertEqual(self.post(f"/api/drafts/{draft}/metadata", {"title": "Too late"}).status_code, 400)
+        pending = store.create_draft(self.db, {"title": "Failed example"})
+        with self.db:
+            self.db.execute("UPDATE studio_drafts SET media_state='failed',error='fixture' WHERE id=?", (pending,))
+        self.assertEqual(self.post(f"/api/drafts/{pending}/retry-render", {}).status_code, 200)
+        self.assertEqual(store.drafts(self.db)[0]["media_state"], "queued")
+
+    def test_instagram_deletion_requires_signature_and_redacts_identifiers(self):
+        self.login()
+        draft = self.seed()
+        with self.db:
+            self.db.execute("INSERT INTO connections VALUES('instagram','12345','Example',?)", (b"fixture",))
+        self.assertEqual(self.prepare(draft, ["instagram"]).status_code, 200)
+        callback = "/privacy/instagram-deletion"
+        secret = b"test-meta-callback-secret"
+        def encoded(value):
+            return base64.urlsafe_b64encode(value).decode().rstrip("=")
+        payload = encoded(json.dumps({"user_id": "12345", "algorithm": "HMAC-SHA256"}).encode())
+        signature = encoded(hmac.digest(secret, payload.encode(), "sha256"))
+        with patch.dict(os.environ, {"META_CALLBACK_SECRET": secret.decode()}):
+            invalid = self.client.post(callback, data={"signed_request": "forged." + payload})
+            self.assertEqual(invalid.status_code, 403)
+            response = self.client.post(callback, data={"signed_request": signature + "." + payload})
+            repeated = self.client.post(callback, data={"signed_request": signature + "." + payload})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, repeated.json)
+        self.assertEqual(self.client.get(response.json["url"]).json, {"status": "completed"})
+        self.assertIsNone(self.db.execute("SELECT 1 FROM connections WHERE platform='instagram'").fetchone())
+        delivery = self.db.execute("SELECT account,state,remote_id FROM deliveries").fetchone()
+        self.assertNotEqual(delivery["account"], "12345")
+        self.assertEqual((delivery["state"], delivery["remote_id"]), ("removed", None))
+
+    def test_ambiguous_youtube_delivery_can_record_verified_platform_id(self):
+        self.login()
+        self.connect(("youtube",))
+        draft = self.seed()
+        self.assertEqual(self.prepare(draft, ["youtube"]).status_code, 200)
+        with self.db:
+            self.db.execute("UPDATE jobs SET status='needs_review' WHERE id=?", (draft,))
+            self.db.execute("UPDATE deliveries SET state='unknown' WHERE draft_id=?", (draft,))
+        data = {"platform": "youtube", "remote_id": "verified_short"}
+        with patch("studio.accounts.access_token", return_value="fixture"), patch(
+            "studio.accounts.youtube_data", return_value={"items": [
+                {"id": "verified_short", "snippet": {"channelId": "account-youtube"}},
+            ]}
+        ):
+            result = self.post(f"/api/drafts/{draft}/reconcile", data)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(store.drafts(self.db)[0]["status"], "posted")
 
     def test_persistent_schema_can_reopen_existing_queue(self):
         old = self.directory / "legacy.sqlite3"

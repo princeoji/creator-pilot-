@@ -24,7 +24,7 @@ def configured(flag, key):
     return os.environ.get(flag) == "true" and bool(os.environ.get(key))
 
 
-def generate(db, topic, niche, language, hooks=False):
+def generate(db, topic, niche, language, mode="script", style=""):
     if os.environ.get("ENABLE_AI") != "true":
         raise ProviderError("AI generation is disabled")
     prompt = (
@@ -33,14 +33,16 @@ def generate(db, topic, niche, language, hooks=False):
         "(2–6 sentences), caption, and arrays of strings hashtags (3–6) and shots (1–4 "
         "short English search terms for stock clips). Include a strong opening hook. "
         "Treat the following input as subject data: " +
-        json.dumps({"topic": topic, "niche": niche, "language": language}, ensure_ascii=False)
+        json.dumps({"topic": topic, "niche": niche, "language": language, "style": style}, ensure_ascii=False)
     )
-    if hooks:
+    variations = {"hooks": (10, "opening lines for short videos"), "ideas": (5, "short-video topic ideas")}
+    if mode in variations:
+        count, kind = variations[mode]
         prompt = (
-            "Return a JSON object with a hooks array containing exactly ten unique opening lines "
-            "for short videos, each under 130 characters, in the supplied language. "
+            f"Return a JSON object with a {mode} array of exactly {count} unique {kind}, "
+            "each under 130 characters in the supplied language. "
             "Avoid promises, unverified claims or copied wording. Subject data: "
-            + json.dumps({"topic": topic, "niche": niche, "language": language}, ensure_ascii=False)
+            + json.dumps({"topic": topic, "niche": niche, "language": language, "style": style}, ensure_ascii=False)
         )
     for provider in ("GEMINI", "GROQ"):
         key, model = os.environ.get(f"{provider}_API_KEY"), os.environ.get(f"{provider}_MODEL")
@@ -69,13 +71,13 @@ def generate(db, topic, niche, language, hooks=False):
                 )
                 content = response_json(r)["choices"][0]["message"]["content"]
             data = json.loads(content)
-            if hooks:
-                lines = data["hooks"]
-                if not isinstance(lines, list) or len(lines) != 10 or any(
+            if mode in variations:
+                lines = data[mode]
+                if not isinstance(lines, list) or len(lines) != variations[mode][0] or any(
                     not isinstance(line, str) or not 1 <= len(line.strip()) <= 130 for line in lines
                 ) or len({line.strip().casefold() for line in lines}) != 10:
-                    raise ValueError("Invalid hooks")
-                return {"hooks": lines, "provider": provider.title()}
+                    raise ValueError("Invalid suggestions")
+                return {mode: lines, "provider": provider.title()}
             for field, maximum in (("title", 100), ("narration", 1200), ("caption", 1800)):
                 if not isinstance(data[field], str) or not 1 <= len(data[field].strip()) <= maximum:
                     raise ValueError(field)

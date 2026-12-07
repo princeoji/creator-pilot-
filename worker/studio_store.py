@@ -66,6 +66,12 @@ def migrate(path):
         CREATE TABLE IF NOT EXISTS studio_sessions(
             digest TEXT PRIMARY KEY, expires INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS privacy_requests(
+            digest TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, created INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS studio_events(
+            id INTEGER PRIMARY KEY, created INTEGER NOT NULL, message TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS oauth_states(
             digest TEXT PRIMARY KEY, session_digest TEXT NOT NULL, expires INTEGER NOT NULL
         );

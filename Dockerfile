@@ -3,7 +3,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg fonts-dejavu-core fonts-noto-core ca-certificates tzdata espeak-ng \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home --uid 10001 studio \
-    && install -d -o studio -g studio /app /data /models
+    && install -d -o studio -g studio /app /data /models \
+    && install -o studio -g studio /dev/null /data/.volume
 WORKDIR /app
 COPY worker/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

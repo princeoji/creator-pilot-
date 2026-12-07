@@ -17,6 +17,7 @@
       <button class="primary">Sign in</button>
       <p id="login-error" role="alert"></p>
     </form>
+    <p><a href="/privacy">Privacy and data deletion</a></p>
   </section>
   <div id="studio" class="shell" hidden>
     <aside>
@@ -58,9 +59,13 @@
         <label>Niche<input name="niche" maxlength="100" placeholder="Fitness, technology, finance"></label>
       </div>
       <label>YouTube channel IDs <small>Optional, up to five comma-separated IDs</small><input name="channels" placeholder="UC…"></label>
-      <button class="primary">Find topics</button>
+      <div class="actions">
+        <button class="primary">Find topics</button>
+        <button type="button" data-action="ideas">Suggest ideas with AI</button>
+      </div>
     </form>
     <div id="trend-results" class="stack"></div>
+    <section id="idea-panel" class="panel" hidden><h2>AI suggestions</h2><div id="idea-results" class="stack"></div></section>
   </template>
   <template id="create-template">
     <h1>Video studio</h1>
@@ -145,6 +150,7 @@
       <h2>Content and schedule</h2>
       <div class="fields">
         <label>Content niche<input name="niche" maxlength="100"></label>
+        <label>Writing style<textarea name="style" maxlength="300" rows="2" placeholder="Tone, pacing, and words to avoid"></textarea></label>
         <label>Schedule timezone<input name="timezone" required></label>
         <label>Daily posting times <small>24-hour clock, comma-separated</small><input name="times" placeholder="13:00, 19:30"></label>
         <label>Daily posting limit<input name="daily_limit" type="number" min="1" max="6" required></label>
