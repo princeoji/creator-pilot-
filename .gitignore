@@ -16,3 +16,10 @@ __pycache__/
 *.onnx.json
 models/
 public/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+crash.log
+crash.*.log

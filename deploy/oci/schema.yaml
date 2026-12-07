@@ -1,0 +1,44 @@
+title: Creator Pilot on OCI
+description: Provision an Ubuntu host for the Creator Pilot web service and media worker.
+schemaVersion: 1.1.0
+version: "1.0"
+locale: en
+
+variableGroups:
+  - title: Placement
+    variables:
+      - compartment_ocid
+      - availability_domain
+  - title: SSH access
+    variables:
+      - ssh_public_key
+      - ssh_source_cidr
+
+variables:
+  compartment_ocid:
+    title: Compartment
+    description: Use a compartment in your Oracle Cloud home region.
+    type: oci:identity:compartment:id
+    required: true
+  availability_domain:
+    title: Availability domain override
+    description: Leave blank to use the first availability domain. Set another available domain if capacity is exhausted.
+    type: string
+    required: false
+  ssh_public_key:
+    title: Deployment SSH public key
+    description: Paste the Creator Pilot deployment public key if no key is already populated.
+    type: string
+    required: true
+  ssh_source_cidr:
+    title: SSH source IPv4 CIDR
+    description: Restrict SSH to the deployment operator's source range when known.
+    type: string
+    default: "0.0.0.0/0"
+    required: true
+
+outputs:
+  public_ipv4:
+    title: Creator Pilot public IP
+  ssh_username:
+    title: SSH username

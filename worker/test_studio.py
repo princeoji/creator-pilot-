@@ -416,7 +416,8 @@ class MediaTest(unittest.TestCase):
             def stock(query, destination, _seen, _db):
                 destination.write_bytes(fixture.read_bytes())
                 return {"source": "local test pattern", "creator": "FFmpeg", "query": query}
-            voice = next(model["id"] for model in voice_catalog().values() if model["language"] == "en")
+            voices = [model for model in voice_catalog().values() if model["language"] == "en"]
+            voice = sorted(voices, key=lambda model: "path" not in model)[0]["id"]
             spec = {"narration": "Creator Pilot is ready. This test checks synchronized video captions.",
                     "voice": voice, "speed": 1, "language": "en", "subtitles": "classic",
                     "shots": ["first scene", "second scene"]}

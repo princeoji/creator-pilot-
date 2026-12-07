@@ -18,6 +18,8 @@ The outputs correspond to `STUDIO_PASSWORD_HASH`, `STUDIO_SESSION_KEY` and `STUD
 
 ## Install optional local models
 
+Run `./deploy/install-models.sh` to install a pinned Piper English voice and a multilingual Whisper model into `models/`. The script verifies SHA-256 digests and preserves an existing voice catalog. Set `STUDIO_WHISPER_MODEL=/models/whisper-tiny` for Compose. For custom models, use the steps below.
+
 - For Piper, place a model and its same-named `.onnx.json` file into `models/`. Add `models/voices.json` with entries such as `{"id":"en-lj","label":"English · LJ Speech","language":"en","license":"Public-domain training data","file":"en_US-ljspeech-medium.onnx"}` inside a JSON array.
 - English LJ Speech is documented as using public-domain training data. The Hindi Pratham and Priyamvada model cards specify CC BY-NC-SA 4.0 for the training data. Review their terms before installing those models for a campaign or monetized account. The Docker image includes eSpeak NG English and Hindi variants as a basic offline option. [Piper voice model cards](https://huggingface.co/rhasspy/piper-voices/tree/main)
 - Download a local faster-whisper model snapshot, for example Systran's multilingual tiny model, to `models/whisper-tiny`. Set `STUDIO_WHISPER_MODEL=/models/whisper-tiny`. The studio loads it from disk and supports word-timed subtitles. [faster-whisper tiny](https://huggingface.co/Systran/faster-whisper-tiny)

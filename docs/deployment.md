@@ -9,6 +9,15 @@ The hosted studio requires a Linux machine with persistent disk and permission t
 5. Once an authorized test account is connected and you are ready to send a test post, set `ENABLE_PUBLISHING=true` and recreate the services. Run a private YouTube test first. Verify Instagram with an eligible account and explicit test-post authorization.
 6. Check the external platform and the studio history. Record the deployed Git commit, deployment URL, platform IDs, and timestamp in the release record. Recheck the posting timezone, daily limit, pause control, and restart recovery before enabling autopilot.
 
+## Oracle Cloud Always Free
+
+The [OCI stack](../deploy/oci/) creates an Ubuntu 24.04 Arm instance with 2 Ampere A1 OCPUs, 8 GB RAM, a 50 GB boot volume, and public IPv4 networking. It requires available Always Free compute, storage and network quota in the tenancy's home region. Oracle can reclaim idle Always Free instances and may report regional capacity limits. [Oracle Always Free resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)
+
+1. In the Oracle Console, select the tenancy's home region. Upload the stack ZIP under **Resource Manager → Stacks → Create stack → .Zip file**. Use Terraform 1.5 or later. [Oracle stack upload steps](https://docs.oracle.com/en-us/iaas/Content/ResourceManager/Tasks/create-stack-local.htm)
+2. Select the compartment. Use the deployment operator's public Ed25519 key, which can be populated in a handoff ZIP. Set the deployment source CIDR if known. Run Apply after confirming the tenancy has the necessary free capacity.
+3. Give the authorized deployment operator the `public_ipv4` output. Connect as `ubuntu` and verify the SSH host key against the instance console before configuring the studio.
+4. Install Docker with Compose v2 and a TLS reverse proxy, then complete the studio installation above. Keep ports 80 and 443 reachable for the proxy. The Studio container binds port 3000 to the host loopback interface.
+
 ## Maintenance
 
 - Back up the SQLite database through SQLite's backup API or stop both services before taking a filesystem snapshot. Include the private media directory and keep the credential encryption key in a separate secure backup.
