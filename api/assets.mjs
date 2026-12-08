@@ -9,7 +9,7 @@ export default async function handler(req,res){
   if(typeof query!=='string'||!query.trim()||query.length>120)return res.status(400).json({error:'Invalid query'});
   if(!process.env.PEXELS_API_KEY||process.env.ENABLE_ASSETS!=='true')return res.status(503).json({error:'Assets disabled'});
   try{
-    const url=new URL('https://api.pexels.com/videos/search');
+    const url=new URL('https://api.pexels.com/v1/videos/search');
     url.search=new URLSearchParams({query,orientation:'portrait',per_page:'8'}).toString();
     const r=await fetch(url,{headers:{Authorization:process.env.PEXELS_API_KEY},signal:AbortSignal.timeout(12000)});
     if(!r.ok)return res.status(502).json({error:'Asset provider unavailable'});

@@ -512,3 +512,39 @@ summary {
     font-size: .9rem;
   }
 }
+
+.calendar-navigation {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-bottom: 1rem;
+}
+
+.calendar-navigation h2 {
+  margin: 0;
+}
+
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: .3rem;
+}
+
+.calendar-weekday {
+  color: var(--muted);
+  font-size: .85rem;
+  text-align: center;
+}
+
+.calendar-date {
+  min-width: 0;
+  flex-direction: column;
+  gap: 0;
+  padding: .25rem;
+}
+
+.calendar-date[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}

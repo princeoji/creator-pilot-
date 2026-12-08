@@ -171,9 +171,14 @@ def render_job(db, draft, spec, data_dir):
             if not 0.5 <= duration <= 60:
                 raise ProviderError("Narration must run between 0.5 and 60 seconds")
             clips, seen = [], set()
-            for index, shot in enumerate(spec["shots"]):
+            selected = spec.get("stock_ids", [None] * len(spec["shots"]))
+            reserved = {clip_id for clip_id in selected if clip_id is not None}
+            for index, (shot, clip_id) in enumerate(zip(spec["shots"], selected, strict=True)):
                 clip = tmp / f"stock{index}.mp4"
-                sources.append(stock_download(shot, clip, seen, db))
+                excluded = seen | reserved if clip_id is None else seen
+                source = stock_download(shot, clip, excluded, db, selected=clip_id)
+                seen.add(source["id"])
+                sources.append(source)
                 clips.append(clip)
             compose(audio, clips, duration, output, "", tmp)
             if transcribe(audio, srt, spec, narration=spec["narration"]):

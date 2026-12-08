@@ -24,7 +24,7 @@ from werkzeug.security import check_password_hash
 
 import accounts
 import artifact_storage
-from providers import ProviderError, configured, generate, pexels, quota_snapshot, trends
+from providers import ProviderError, configured, generate, instagram_signals, pexels, quota_snapshot, trends
 import studio_store as store
 from studio_media import music_catalog, synthesize, voice_catalog
 
@@ -58,6 +58,24 @@ def day_range(timestamp, zone):
     start = datetime.combine(day, wall_time(), zone)
     end = datetime.combine(day + timedelta(days=1), wall_time(), zone)
     return int(start.timestamp()), int(end.timestamp())
+
+
+def next_posting_slot(db, draft_id, now, config):
+    zone = ZoneInfo(config["timezone"])
+    today = datetime.fromtimestamp(now, zone).date()
+    for offset in range(8):
+        day = today + timedelta(days=offset)
+        for posting_time in config["times"]:
+            nominal = datetime.combine(day, wall_time.fromisoformat(posting_time))
+            due = int(nominal.replace(tzinfo=zone, fold=0).timestamp())
+            if due <= now or datetime.fromtimestamp(due, zone).replace(tzinfo=None) != nominal:
+                continue
+            bounds = day_range(due, zone)
+            if store.posting_count(db, draft_id, *bounds) >= config["daily_limit"]:
+                break
+            if store.slot_available(db, due):
+                return due, bounds
+    raise ValueError("No configured posting time is available in the next seven days")
 
 
 def string(data, field, maximum, default="", required=False):
@@ -103,7 +121,15 @@ def draft_spec(data, source):
             not isinstance(shot, str) or not 1 <= len(shot.strip()) <= 80 for shot in shots
         ):
             raise ValueError("Supply one to four stock search phrases")
-        spec.update(voice=voice, speed=speed, shots=[shot.strip() for shot in shots],
+        stock_ids = data.get("stock_ids", [None] * len(shots))
+        if not isinstance(stock_ids, list) or len(stock_ids) != len(shots) or any(
+            item is not None and (type(item) is not int or not 0 < item < 2**53) for item in stock_ids
+        ):
+            raise ValueError("Choose a valid Pexels clip for each selected scene")
+        chosen = [item for item in stock_ids if item is not None]
+        if len(chosen) != len(set(chosen)):
+            raise ValueError("Choose a different clip for each scene")
+        spec.update(voice=voice, speed=speed, shots=[shot.strip() for shot in shots], stock_ids=stock_ids,
                     narration=string(data, "narration", 1200, required=True))
     else:
         start, length = data.get("trim_start", 0), data.get("trim_length", 60)
@@ -495,6 +521,31 @@ def create_app():
         niche = request.args.get("niche", store.settings(g.db)["niche"])[:100]
         return jsonify(items=trends(region, niche, channels, g.db), source="YouTube Data API")
 
+    @app.post("/api/style")
+    def suggest_style():
+        samples = body().get("samples")
+        if not isinstance(samples, list) or not 2 <= len(samples) <= 5 or any(
+            not isinstance(sample, str) or not 10 <= len(sample.strip()) <= 500 for sample in samples
+        ):
+            raise ValueError("Provide two to five examples of 10–500 characters each")
+        return jsonify(generate(g.db, "", "", "", mode="style", samples=[sample.strip() for sample in samples]))
+
+    @app.get("/api/trends/instagram")
+    def find_instagram_signals():
+        connected = g.db.execute("SELECT account FROM connections WHERE platform='instagram'").fetchone()
+        if not connected:
+            raise ValueError("Connect an Instagram professional account first")
+        if not store.increment(g.db, "instagram-trends", 86400, 12):
+            abort(429, "Instagram signals daily request limit reached")
+        token = accounts.access_token(g.db, "instagram", connected["account"])
+        result = accounts.instagram_get(
+            connected["account"] + "/media", token,
+            "id,caption,permalink,media_product_type,timestamp,like_count,comments_count",
+        )
+        niche = request.args.get("niche", store.settings(g.db)["niche"])[:100]
+        return jsonify(items=instagram_signals(result.get("data", [])[:25], niche),
+                       source="Connected Instagram account", metric="likes_and_comments")
+
     @app.get("/api/stock")
     def stock():
         query = string(request.args, "q", 80, required=True)
@@ -595,6 +646,26 @@ def create_app():
         store.schedule(g.db, draft_id, due, platforms, *bounds)
         return jsonify(ok=True)
 
+
+    @app.post("/api/drafts/<int:draft_id>/next-slot")
+    def schedule_next(draft_id):
+        if os.environ.get("ENABLE_PUBLISHING") != "true":
+            abort(503, "Publishing is disabled")
+        body()
+        with store.transaction(g.db):
+            config = store.settings(g.db)
+            if config["paused"]:
+                raise ValueError("Publishing is paused")
+            if not config["times"] or not config["platforms"]:
+                raise ValueError("Choose posting times and default destinations in Settings")
+            draft = g.db.execute("SELECT status FROM jobs WHERE id=?", (draft_id,)).fetchone()
+            from_draft = draft is not None and draft["status"] == "draft"
+            due, bounds = next_posting_slot(g.db, draft_id, int(time.time()), config)
+            store.reserve_publication(g.db, draft_id, due, config["platforms"], *bounds,
+                                      config["daily_limit"], from_draft=from_draft)
+            if from_draft:
+                g.db.execute("UPDATE settings SET streak=streak+1 WHERE id=1")
+        return jsonify(due=due, platforms=config["platforms"])
 
     @app.post("/api/pause")
     def emergency_pause():

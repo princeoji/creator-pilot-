@@ -208,9 +208,8 @@ def activate_slot(db, config, now):
         if not 0 <= now - minute < 600 or datetime.fromtimestamp(minute, zone).hour != hh:
             continue
         with store.transaction(db):
-            if not store.settings(db)["autopilot"] or db.execute(
-                "SELECT 1 FROM posting_slots WHERE due=?", (minute,)
-            ).fetchone():
+            current_config = store.settings(db)
+            if current_config != config or not store.slot_available(db, minute):
                 continue
             next_draft = db.execute("""
                 SELECT j.id FROM jobs j JOIN studio_drafts s ON s.id=j.id

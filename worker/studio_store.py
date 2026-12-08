@@ -196,8 +196,8 @@ def review(db, draft_id, approve):
             cancel_automatic(db)
 
 
-def check_posting_limit(db, draft_id, day_start, day_end, daily_limit):
-    count = db.execute("""
+def posting_count(db, draft_id, day_start, day_end):
+    return db.execute("""
         SELECT COUNT(*) FROM jobs j JOIN studio_drafts s ON s.id=j.id
         WHERE j.id<>? AND (
             (j.due>=? AND j.due<? AND j.status IN ('scheduled','running','posted','needs_review'))
@@ -207,8 +207,22 @@ def check_posting_limit(db, draft_id, day_start, day_end, daily_limit):
             )
         )
     """, (draft_id, day_start, day_end, day_start, day_end)).fetchone()[0]
-    if count >= daily_limit:
+
+
+
+def check_posting_limit(db, draft_id, day_start, day_end, daily_limit):
+    if posting_count(db, draft_id, day_start, day_end) >= daily_limit:
         raise ValueError("Daily posting limit reached")
+
+
+def slot_available(db, due):
+    return db.execute("""
+        SELECT 1 FROM posting_slots WHERE due=?
+        UNION ALL
+        SELECT 1 FROM jobs WHERE due>=? AND due<? AND status IN ('scheduled','running','posted','needs_review')
+        AND EXISTS (SELECT 1 FROM studio_drafts WHERE id=jobs.id)
+        LIMIT 1
+    """, (due, due, due + 60)).fetchone() is None
 
 
 def reserve_publication(db, draft_id, due, platforms, day_start, day_end, daily_limit, from_draft=False):

@@ -53,7 +53,7 @@
   </template>
   <template id="trends-template">
     <h1>Discover trends</h1>
-    <p class="intro">Explore regional YouTube results or compare recent uploads with each channel’s median view count. Instagram trend metrics are unavailable.</p>
+    <p class="intro">Explore YouTube’s regional charts and compare recent uploads with each channel’s median view count.</p>
     <form id="trend-form" class="panel">
       <div class="fields">
         <label>Country code<input name="region" value="IN" required maxlength="2"></label>
@@ -66,6 +66,12 @@
       </div>
     </form>
     <div id="trend-results" class="stack"></div>
+    <section class="panel">
+      <h2>Your Instagram Reels</h2>
+      <p class="muted">Compare likes and comments on recent Reels from your connected account. Instagram-wide rankings are unavailable here.</p>
+      <div id="instagram-signal-action" class="actions"></div>
+      <div id="instagram-signal-results" class="stack"></div>
+    </section>
     <section id="idea-panel" class="panel" hidden><h2>AI suggestions</h2><div id="idea-results" class="stack"></div></section>
   </template>
   <template id="create-template">
@@ -96,7 +102,13 @@
       <label>Licensed soundtrack<select name="music"></select></label>
       <button type="button" data-action="voice">Preview voice</button><audio id="voice-preview" controls hidden></audio>
       <label>Stock footage searches <small>One to four phrases, one per line</small><textarea name="shots" rows="3" required></textarea></label>
-      <button type="button" data-action="stock">Search first phrase</button><div id="stock-results" class="stack"></div>
+      <label>Scene to browse<select name="stock_scene"></select></label>
+      <div class="actions">
+        <button type="button" data-action="stock">Find portrait clips</button>
+        <button type="button" data-action="clear-stock" hidden>Use automatic selection</button>
+      </div>
+      <p id="stock-selection" class="muted"></p>
+      <div id="stock-results" class="stack"></div>
       <button class="primary">Queue video render</button>
     </form>
   </template>
@@ -134,7 +146,14 @@
   </template>
   <template id="calendar-template">
     <h1>Content calendar</h1><p class="intro" id="calendar-zone"></p>
-    <div id="calendar-list" class="stack"></div>
+    <section class="panel" aria-label="Monthly posting calendar">
+      <div id="calendar-navigation" class="calendar-navigation"></div>
+      <div id="calendar-grid" class="calendar-grid"></div>
+    </section>
+    <section id="calendar-agenda" class="panel" aria-labelledby="calendar-day">
+      <h2 id="calendar-day"></h2>
+      <div id="calendar-list" class="stack"></div>
+    </section>
   </template>
   <template id="posted-template">
     <h1>Publishing history</h1><p class="intro">Track confirmed platform IDs and deliveries that need review.</p>
@@ -161,8 +180,15 @@
         <label>Daily posting times <small>24-hour clock, comma-separated</small><input name="times" placeholder="13:00, 19:30"></label>
         <label>Daily posting limit<input name="daily_limit" type="number" min="1" max="6" required></label>
       </div>
+      <details>
+        <summary>Suggest a writing style from examples</summary>
+        <label>Examples <small>Paste two to five short examples you own, separated by blank lines. The AI provider receives these examples when you request a suggestion.</small>
+          <textarea id="style-examples" rows="5" maxlength="2600"></textarea>
+        </label>
+        <button type="button" data-action="suggest-style">Suggest writing style</button>
+      </details>
       <button type="button" data-action="suggest-times">Use suggested starting times</button>
-      <fieldset><legend>Automatic posting destinations</legend><div id="platform-options" class="actions"></div></fieldset>
+      <fieldset><legend>Default publishing destinations</legend><div id="platform-options" class="actions"></div></fieldset>
       <h2>Draft generation</h2>
       <label>Drive folder ID<input name="drive_folder" maxlength="200"></label>
       <label class="check"><input name="drive_auto" type="checkbox"> Import drafts from this folder periodically</label>

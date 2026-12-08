@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from cryptography.fernet import Fernet
 from werkzeug.security import generate_password_hash
 
-from studio import create_app, day_range, media_signer
+from studio import create_app, day_range, media_signer, next_posting_slot
 import studio_store as store
 import studio_worker as worker
 
@@ -193,6 +193,109 @@ class StudioTest(unittest.TestCase):
             self.assertEqual(verified.status_code, 200)
             self.assertIn("read-only", verified.json["detail"])
             self.assertEqual(self.client.get("/api/integrations").json["checks"]["drive"], verified.json)
+
+    def test_approve_next_slot_respects_timezone_daily_limit_and_reserved_slots(self):
+        from datetime import datetime
+
+        self.login()
+        self.connect(("youtube",))
+        timezone = ZoneInfo("Asia/Kolkata")
+        self.assertEqual(self.post("/api/settings", {"platforms": ["youtube"], "times": ["19:30", "21:30"],
+                                                      "daily_limit": 1}).status_code, 200)
+        first, second = self.seed("first"), self.seed("second")
+        now = int(datetime(2026, 12, 8, 18, tzinfo=timezone).timestamp())
+        expected = datetime(2026, 12, 8, 19, 30, tzinfo=timezone)
+        def fixed_slot(db, draft_id, _now, config):
+            return next_posting_slot(db, draft_id, now, config)
+
+        with patch("studio.next_posting_slot", side_effect=fixed_slot):
+            response = self.post(f"/api/drafts/{first}/next-slot", {})
+            other = self.post(f"/api/drafts/{second}/next-slot", {})
+        self.assertEqual(response.json, {"platforms": ["youtube"], "due": int(expected.timestamp())})
+        tomorrow = datetime(2026, 12, 9, 19, 30, tzinfo=timezone)
+        self.assertEqual(other.json["due"], int(tomorrow.timestamp()))
+        self.assertEqual(store.settings(self.db)["streak"], 2)
+        with self.db:
+            self.db.execute("UPDATE settings SET autopilot=1 WHERE id=1")
+        self.seed("automatic")
+        worker.activate_slot(self.db, store.settings(self.db), int(expected.timestamp()))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM jobs WHERE status='scheduled'").fetchone()[0], 2)
+
+    def test_next_slot_conflict_does_not_approve_the_draft(self):
+        self.login()
+        self.connect(("youtube",))
+        self.assertEqual(self.post("/api/settings", {"platforms": ["youtube"], "times": ["19:30"]}).status_code, 200)
+        first, duplicate = self.seed(), self.seed()
+        self.assertEqual(self.post(f"/api/drafts/{first}/next-slot", {}).status_code, 200)
+        failure = self.post(f"/api/drafts/{duplicate}/next-slot", {})
+        self.assertEqual(failure.status_code, 400)
+        self.assertEqual(store.drafts(self.db)[0]["status"], "draft")
+        self.assertEqual(store.settings(self.db)["streak"], 1)
+
+    def test_stock_choices_are_validated_and_selected_by_provider_id(self):
+        from providers import ProviderError, stock_download
+
+        self.login()
+        draft = {"title": "A garden", "narration": "Welcome to the garden.", "source": "stock",
+                 "voice": "fixture", "shots": ["flowers", "grass"], "stock_ids": [321, None]}
+        with patch("studio.voice_catalog", return_value={"fixture": {"language": "en"}}):
+            self.assertEqual(self.post("/api/drafts", {**draft, "stock_ids": [321, 321]}).status_code, 400)
+            self.assertEqual(self.post("/api/drafts", {**draft, "stock_ids": ["https://example.test", None]}).status_code, 400)
+            self.assertEqual(self.post("/api/drafts", draft).status_code, 201)
+        self.assertEqual(store.drafts(self.db)[0]["spec"]["stock_ids"], [321, None])
+        with patch("providers.pexels_request", return_value={"id": 322}) as request:
+            with self.assertRaisesRegex(ProviderError, "selected Pexels clip"):
+                stock_download("flowers", self.directory / "video", set(), self.db, selected=321)
+            request.assert_called_once_with("videos/321", self.db)
+
+    def test_instagram_signals_compare_connected_reels_with_visible_metrics(self):
+        self.login()
+        self.connect(("instagram",))
+        media = [
+            {"id": "12345", "media_product_type": "REELS", "caption": "Garden tip", "like_count": 100,
+             "comments_count": 10},
+            {"id": "12346", "media_product_type": "REELS", "caption": "Garden layout",
+             "comments_count": 1},
+            {"id": "12347", "media_product_type": "FEED", "caption": "Garden photo", "like_count": 1000,
+             "comments_count": 12},
+        ]
+        media += [{"id": "peer" + str(index), "media_product_type": "REELS", "caption": "Other topic",
+                   "like_count": 9, "comments_count": 1} for index in range(3)]
+        with patch("studio.accounts.access_token", return_value="test-token") as token, patch(
+            "studio.accounts.instagram_get", return_value={"data": media}
+        ) as instagram:
+            result = self.client.get("/api/trends/instagram?niche=garden")
+            self.assertEqual(result.status_code, 200)
+            token.assert_called_once()
+            self.assertEqual(instagram.call_args.args[0], "account-instagram/media")
+        items = result.json["items"]
+        self.assertEqual([item["id"] for item in items], ["12345", "12346"])
+        self.assertEqual(items[0]["multiple"], 11)
+        self.assertIsNone(items[1]["engagement"])
+
+    def test_ai_accepts_five_unique_ideas_and_extracts_opt_in_style(self):
+        import requests
+
+        self.login()
+        with patch.dict(os.environ, {"ENABLE_AI": "true", "GROQ_API_KEY": "fixture", "GROQ_MODEL": "llama-3.1-8b-instant"}):
+            def respond(_url, **request):
+                prompt = request["json"]["messages"][0]["content"]
+                result = {"style": "Use short, upbeat sentences."} if "Analyze the supplied" in prompt else {
+                    "ideas": ["Idea " + str(index) for index in range(5)]
+                }
+                response = requests.Response()
+                response.status_code = 200
+                response._content = json.dumps({"choices": [{"message": {"content": json.dumps(result)}}]}).encode()
+                return response
+
+            with patch("providers.requests.post", side_effect=respond) as request:
+                ideas = self.post("/api/script", {"topic": "Gardening", "mode": "ideas", "language": "en"})
+                style = self.post("/api/style", {"samples": ["Water thoroughly!", "Check the soil each morning."]})
+                self.assertEqual(self.post("/api/style", {"samples": ["only one"]}).status_code, 400)
+                self.assertEqual(request.call_count, 2)
+        self.assertEqual(ideas.json["ideas"], ["Idea " + str(index) for index in range(5)])
+        self.assertEqual(style.json["style"], "Use short, upbeat sentences.")
+        self.assertFalse(store.settings(self.db).get("style"))
 
     def test_autopilot_requires_explicit_opt_in_and_reject_resets(self):
         self.login()
@@ -371,6 +474,7 @@ class StudioTest(unittest.TestCase):
             counter = next(item for item in self.client.get("/api/studio").json["quota"] if item["name"] == "Pexels")
         self.assertEqual(counter, {"name": "Pexels", "used": 1, "limit": 1})
         call.assert_called_once()
+        self.assertEqual(call.call_args.args[0], "https://api.pexels.com/v1/videos/search")
 
     def test_access_requests_are_opt_in_and_private(self):
         route = "/api/access-requests"
@@ -427,19 +531,19 @@ class MediaTest(unittest.TestCase):
             subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
                             "-i", "testsrc2=size=360x640:rate=24", "-t", "1", "-c:v",
                             "libx264", "-threads", "2", str(fixture)], check=True)
-            def stock(query, destination, _seen, _db):
+            def stock(query, destination, _seen, _db, selected=None):
                 destination.write_bytes(fixture.read_bytes())
-                return {"source": "local test pattern", "creator": "FFmpeg", "query": query}
+                return {"id": selected or 123, "source": "local test pattern", "creator": "FFmpeg", "query": query}
             voices = [model for model in voice_catalog().values() if model["language"] == "en"]
             voice = sorted(voices, key=lambda model: "path" not in model)[0]["id"]
             spec = {"narration": "Creator Pilot is ready. This test checks synchronized video captions.",
                     "voice": voice, "speed": 1, "language": "en", "subtitles": "classic",
-                    "shots": ["first scene", "second scene"]}
+                    "shots": ["first scene", "second scene"], "stock_ids": [456, None]}
             with patch("studio_media.stock_download", side_effect=stock):
                 identity, attribution = render_job(None, {"id": 1, "source": "stock"}, spec, directory)
             result = directory / "media" / "1"
             self.assertEqual(len(identity), 64)
-            self.assertEqual(len(attribution), 2)
+            self.assertEqual([item["id"] for item in attribution], [456, 123])
             streams = probe(result / "video.mp4")["streams"]
             self.assertEqual((streams[0]["width"], streams[0]["height"], streams[0]["codec_name"]),
                              (1080, 1920, "h264"))

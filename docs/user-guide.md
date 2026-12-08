@@ -22,3 +22,7 @@ Use **Integration checks** under **Connected accounts** to confirm provider setu
 To accept access requests, enable `STUDIO_ENABLE_ACCESS_REQUESTS` and share `/signup`. Review or remove requests under **Settings → Access requests**. Access requests do not create a workspace login or send an email.
 
 For generated narration, the studio uses the original script text when Whisper’s word timing closely matches it. Drive clips use the detected speech.
+
+Use **Scene to browse** to select an exact Pexels clip for an individual scene. Unselected scenes use automatic matching. **Approve for next posting time** uses the configured workspace timezone, default publishing destinations and daily limit. The calendar opens on the scheduled day.
+
+**Discover trends** separates YouTube results, AI suggestions and signals from your connected Instagram account. Instagram comparisons use recorded likes and comments on your own recent Reels and omit ratios when there are too few visible results. **Suggest a writing style from examples** sends only the examples you enter to the configured AI provider. Review the result and save Settings to use it in future scripts.
