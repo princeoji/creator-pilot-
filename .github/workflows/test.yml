@@ -30,26 +30,9 @@ jobs:
         run: docker build -t creator-pilot:local .
       - name: Verify web and worker on a shared volume
         run: |
-          docker run --rm --network none creator-pilot:local python -c '
-          import secrets
-          from cryptography.fernet import Fernet
-          from werkzeug.security import generate_password_hash
-          print("STUDIO_PASSWORD_HASH=\x27" + generate_password_hash(secrets.token_urlsafe(32)) + "\x27")
-          print("STUDIO_SESSION_KEY=" + secrets.token_urlsafe(48))
-          print("STUDIO_TOKEN_KEY=" + Fernet.generate_key().decode())
-          print("ENABLE_PUBLISHING=false")
-          ' > .env
-          docker compose up -d --no-build --wait --wait-timeout 90
-          for attempt in $(seq 1 12); do
-            if curl -fsS http://localhost:3000/health | python -c 'import json,sys; assert json.load(sys.stdin)["worker"]'; then
-              break
-            fi
-            if [ "$attempt" -eq 12 ]; then
-              docker compose logs
-              exit 1
-            fi
-            sleep 2
-          done
+          python -c 'import secrets; print(secrets.token_urlsafe(32))' |
+            python deploy/studio-host.py init --origin http://localhost:3000 --password-stdin
+          python deploy/studio-host.py release --use-built-image
           docker compose exec -T web python -c '
           import os
           from pathlib import Path
@@ -62,6 +45,26 @@ jobs:
               preview = Path(tmp) / "preview.wav"
               synthesize("नमस्ते, आपका स्वागत है।", "espeak-hi-f3", 1, preview)
               assert float(probe(preview)["format"]["duration"]) > 1
+          '
+      - name: Verify a scheduled job persists across a service restart
+        run: |
+          docker compose exec -T web python -c '
+          from pathlib import Path
+          from studio_store import create_draft, open_store
+          db = open_store(Path("/data/studio.sqlite3"))
+          draft_id = create_draft(db, {"title": "CI persistence fixture"})
+          with db:
+              db.execute("UPDATE studio_drafts SET media_state=? WHERE id=?", ("ready", draft_id))
+              db.execute("UPDATE jobs SET status=?, due=? WHERE id=?", ("scheduled", 2147483647, draft_id))
+          '
+          docker compose restart web worker
+          python deploy/studio-host.py verify --origin http://127.0.0.1:3000 --wait 40
+          docker compose exec -T worker python -c '
+          from pathlib import Path
+          from studio_store import open_store
+          db = open_store(Path("/data/studio.sqlite3"))
+          job = db.execute("SELECT status, due FROM jobs WHERE topic=?", ("CI persistence fixture",)).fetchone()
+          assert tuple(job) == ("scheduled", 2147483647)
           '
       - name: Verify render with offline models on Arm
         if: runner.arch == 'ARM64'

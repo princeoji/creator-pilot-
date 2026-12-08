@@ -4,7 +4,9 @@ Use Python 3.12, FFmpeg with libass and the appropriate fonts, and a persistent 
 
 ## Configure the workspace
 
-Copy `.env.example` to `.env` and restrict it to the service operator. Enter secrets via the host's secret configuration. For a Compose `.env` file, use single quotes around the password hash. Set `STUDIO_ORIGIN` to the exact browser origin, without a trailing slash. Use HTTPS outside localhost.
+Initialize a new host with `python3 deploy/studio-host.py init --origin https://your-studio.example`. Enter the workspace password directly in the terminal. The command creates a private `.env`, generates independent session and token-encryption keys, and leaves publishing disabled. Save the workspace password in your password manager.
+
+For manual setup, copy `.env.example` to `.env` and restrict it to the service operator. Enter secrets via the host's secret configuration. For a Compose `.env` file, use single quotes around the password hash. Set `STUDIO_ORIGIN` to the exact browser origin, without a trailing slash. Use HTTPS outside localhost.
 
 Generate and save each output privately. Choose a long, unique workspace password and save the original in your password manager.
 
