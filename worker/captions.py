@@ -1,5 +1,6 @@
 """Generate synchronized SRT cues from local audio with faster-whisper."""
 import argparse
+import string
 import subprocess
 from functools import lru_cache
 
@@ -19,7 +20,26 @@ def load_model(model, local_only):
                         local_files_only=local_only)
 
 
-def captions(audio, output, model="tiny", *, word_timed=False, language=None, local_only=False):
+def align_narration(entries, narration):
+    """Reuse the spoken script when recognized words have a clear one-to-one match."""
+    words = narration.split()
+    if not words or len(words) != len(entries):
+        return entries
+
+    def normalized(word):
+        return word.strip().strip(string.punctuation + "।॥…“”‘’").casefold()
+
+    recognized = [normalized(text) for _, _, text in entries]
+    expected = [normalized(word) for word in words]
+    if not all(expected) or not all(recognized):
+        return entries
+    matches = sum(left == right for left, right in zip(recognized, expected))
+    if matches * 4 < len(entries) * 3:
+        return entries
+    return [(start, end, word) for (start, end, _), word in zip(entries, words)]
+
+
+def captions(audio, output, model="tiny", *, word_timed=False, language=None, local_only=False, narration=None):
     import numpy
     converted = subprocess.run(
         ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
@@ -33,17 +53,19 @@ def captions(audio, output, model="tiny", *, word_timed=False, language=None, lo
     segments, _ = load_model(model, local_only).transcribe(
         samples, language=language, word_timestamps=word_timed, beam_size=1
     )
+    entries = []
+    for segment in segments:
+        words = [(word.start, word.end, word.word) for word in segment.words or []] if word_timed else []
+        entries.extend(words or [(segment.start, segment.end, segment.text)])
+    if narration and word_timed:
+        entries = align_narration(entries, narration)
     index = 0
     with open(output, "x", encoding="utf-8") as file:
-        for segment in segments:
-            entries = [(word.start, word.end, word.word) for word in segment.words or []] if word_timed else []
-            if not entries:
-                entries = [(segment.start, segment.end, segment.text)]
-            for start, end, text in entries:
-                text = text.strip().replace("<", "‹").replace(">", "›").replace("{", "(").replace("}", ")")
-                if text and end > start:
-                    index += 1
-                    file.write(f"{index}\n{stamp(start)} --> {stamp(end)}\n{text}\n\n")
+        for start, end, text in entries:
+            text = text.strip().replace("<", "‹").replace(">", "›").replace("{", "(").replace("}", ")")
+            if text and end > start:
+                index += 1
+                file.write(f"{index}\n{stamp(start)} --> {stamp(end)}\n{text}\n\n")
     return index
 
 

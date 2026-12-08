@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
@@ -403,6 +404,19 @@ class StudioTest(unittest.TestCase):
             self.assertEqual(check.execute("SELECT status FROM jobs").fetchone()[0], "approved")
 
 
+class CaptionAlignmentTest(unittest.TestCase):
+    def test_recognition_substitution_uses_script_and_preserves_timing(self):
+        from captions import align_narration
+
+        recognized = [(0, 0.4, " Creator"), (0.4, 0.8, " Pilot"),
+                      (0.8, 1.4, " video"), (1.4, 2, " passions.")]
+        corrected = align_narration(recognized, "Creator Pilot video captions.")
+        self.assertEqual(corrected, [(0, 0.4, "Creator"), (0.4, 0.8, "Pilot"),
+                                     (0.8, 1.4, "video"), (1.4, 2, "captions.")])
+        self.assertEqual(align_narration(recognized, "Entirely different words here"), recognized)
+        self.assertEqual(align_narration(recognized, "A short phrase"), recognized)
+
+
 @unittest.skipUnless(os.environ.get("STUDIO_MEDIA_TEST") == "true", "requires installed voice and Whisper models")
 class MediaTest(unittest.TestCase):
     def test_vertical_voice_caption_and_multiscene_render(self):
@@ -431,8 +445,14 @@ class MediaTest(unittest.TestCase):
                              (1080, 1920, "h264"))
             self.assertEqual(streams[1]["codec_name"], "aac")
             srt = (result / "captions.srt").read_text()
-            self.assertIn(" --> ", srt)
-            self.assertIn("captions", srt.lower())
+            cues = [cue.splitlines() for cue in srt.strip().split("\n\n")]
+            time_ranges = [cue[1].split(" --> ") for cue in cues]
+            for start, end in time_ranges:
+                self.assertLess(start, end)
+            self.assertEqual([start for start, _ in time_ranges], sorted(start for start, _ in time_ranges))
+            expected = set(re.findall(r"\w+", spec["narration"].casefold()))
+            actual = set(re.findall(r"\w+", " ".join(cue[2] for cue in cues).casefold()))
+            self.assertGreaterEqual(len(expected & actual), 8)
 
     def test_silent_drive_clip_trims_and_receives_aac(self):
         from studio_media import digest, probe, render_job

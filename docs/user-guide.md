@@ -20,3 +20,5 @@ Drive folder ingestion and automatic stock drafting are independent settings. In
 Use **Integration checks** under **Connected accounts** to confirm provider setup. The checks use a fixed script prompt, a stock query, a trend query, or a read-only account request. They use provider quota. The result includes the time of the last successful check.
 
 To accept access requests, enable `STUDIO_ENABLE_ACCESS_REQUESTS` and share `/signup`. Review or remove requests under **Settings → Access requests**. Access requests do not create a workspace login or send an email.
+
+For generated narration, the studio uses the original script text when Whisper’s word timing closely matches it. Drive clips use the detected speech.

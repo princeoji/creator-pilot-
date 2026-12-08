@@ -19,7 +19,7 @@ Audit started 2026-12-07. The starting GitHub main revision was `fd5b3e8cb106591
 
 ## Studio verification
 
-- The model-backed suite passed 27 tests, including two local media renders, authentication, OAuth callback forgery checks, timezone/DST handling, mock publishing, partial-success persistence, restart recovery, signed Instagram privacy callbacks, private access-request review, and object-storage streaming with a local stub.
+- The model-backed suite passed 28 tests, including two local media renders, authentication, OAuth callback forgery checks, timezone/DST handling, mock publishing, partial-success persistence, restart recovery, signed Instagram privacy callbacks, private access-request review, and object-storage streaming with a local stub.
 - Headless Chromium checks passed at 1366 and 390 pixels for sign-in, navigation, real voice and video previews, draft metadata editing, approval, persistent settings, and sign-out. Mobile Chromium also verified access requests and the integration setup screen.
 - The web and worker returned healthy from the same temporary Cloud workspace. GitHub Actions built the Docker image, ran Compose on a shared persistent volume, confirmed both services were healthy, and synthesized Hindi speech as the non-root service user. [Container and smoke checks](https://github.com/princeoji/creator-pilot-/actions/runs/47914472783)
 

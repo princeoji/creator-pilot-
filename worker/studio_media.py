@@ -103,14 +103,15 @@ def subtitle_filter(style, language):
             f"FontName={font},Bold=-1,{SUBTITLE_STYLES[style]}'")
 
 
-def transcribe(audio, output, spec):
+def transcribe(audio, output, spec, *, narration=None):
     style = spec["subtitles"]
     if style == "off":
         return False
     model = os.environ.get("STUDIO_WHISPER_MODEL")
     if not model:
         raise ProviderError("Configure a local Whisper model or select subtitles off")
-    return bool(captions(audio, output, model, word_timed=True, language=spec["language"], local_only=True))
+    return bool(captions(audio, output, model, word_timed=True, language=spec["language"],
+                         local_only=True, narration=narration))
 
 
 def compose(audio, clips, duration, result, filter_suffix, directory):
@@ -175,7 +176,7 @@ def render_job(db, draft, spec, data_dir):
                 sources.append(stock_download(shot, clip, seen, db))
                 clips.append(clip)
             compose(audio, clips, duration, output, "", tmp)
-            if transcribe(audio, srt, spec):
+            if transcribe(audio, srt, spec, narration=spec["narration"]):
                 # Captions use the full narration timeline across every scene.
                 captioned = tmp / "captioned.mp4"
                 ffmpeg(*MEDIA_INPUT, "-i", output, "-vf",
